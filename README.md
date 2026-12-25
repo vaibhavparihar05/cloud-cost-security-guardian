@@ -1,0 +1,169 @@
+# Cloud Cost & Security Guardian
+
+**Status: v0.1.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+
+A Python tool that scans a cloud inventory and reports two things engineers
+usually find out about too late:
+
+1. **Security risks** — public storage buckets, SSH/database ports open to
+   the internet, unencrypted storage, public databases, IAM users without
+   MFA or with full admin, expiring TLS certificates.
+2. **Money waste** — idle and oversized instances, unattached volumes,
+   unused reserved IPs, stale snapshots, long-stopped instances — each with
+   an estimated monthly saving.
+
+Every finding comes with a severity, a plain-English explanation of why it
+matters, and a concrete fix. The scan also produces a 0–100 security score.
+
+> Built by [Vaibhav Parihar](https://github.com/vaibhavparihar05), Pune —
+> full-stack developer (Java/Spring Boot, Python, SQL) building toward
+> cloud/DevOps/security engineering. AWS/GCP exposure; this project is how
+> I am learning cloud security and cost engineering by building, in public.
+
+## Demo (30 seconds, zero cost, no cloud account)
+
+```bash
+git clone https://github.com/vaibhavparihar05/cloud-cost-security-guardian.git
+cd cloud-cost-security-guardian
+python3 -m guardian scan --demo            # text report on synthetic data
+python3 -m guardian serve --demo           # dashboard at http://127.0.0.1:8765
+```
+
+The demo inventory is **synthetic** (invented resources, illustrative
+costs) and deliberately unhealthy, so you can see every rule family fire:
+17 findings, score 15/100, ~163/month estimated waste. A healthy inventory
+scores 100 with no findings (covered by tests).
+
+![Demo scan summary](docs/screenshots/demo-summary.png)
+
+*Summary card generated from the actual demo scan output above. The full
+interactive dashboard is the HTML report: `python3 -m guardian scan --demo
+--format html -o report.html`.*
+
+## What works today (v0.1.0)
+
+- **13 rules** across security (SEC001–SEC010), cost (COST001–COST006) and
+  governance (GOV001) — each a small pure function, unit-tested offline.
+- **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
+  filtering, and `--fail-on critical` as a CI gate (exit code 1).
+- **Local dashboard** (standard library only, no dependencies) serving the
+  HTML report at `/` and machine-readable JSON at `/api/findings`.
+- **Alerts**: append-only JSON alert log and an optional webhook POST
+  (URL from `GUARDIAN_WEBHOOK_URL`, never from code).
+- **Inventory-file input**: scan any JSON inventory matching the documented
+  schema (`examples/sample_inventory.json`), so the core is provider-neutral.
+- **23 unit tests**, zero-dependency core (Python 3.10+ standard library),
+  GitHub Actions CI on every push/PR, Dockerfile included.
+- **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
+  groups/instances/volumes/IPs and IAM users. It is implemented against
+  the boto3 API but **not yet verified against a real AWS account** — it is
+  developed and tested with synthetic data at zero cost. Run it first on a
+  sandbox account with a read-only policy and sanity-check the inventory.
+
+## Rules catalogue
+
+| Rule | Severity | Finds |
+|---|---|---|
+| SEC001 | critical | Publicly accessible storage bucket |
+| SEC002 | critical | SSH/RDP open to `0.0.0.0/0` |
+| SEC003 | high | Database/cache port open to the internet |
+| SEC004 | medium | Other non-web port open to the internet |
+| SEC005 | high | Storage not encrypted at rest |
+| SEC006 | critical | Publicly accessible database |
+| SEC007 | high | IAM console user without MFA |
+| SEC008 | high | IAM user with full administrator policy |
+| SEC009 | medium | IAM access key older than 90 days |
+| SEC010 | medium/critical | TLS certificate expiring ≤30 days / expired |
+| COST001 | medium | Idle instance (avg CPU <5% over 14 days) |
+| COST002 | low | Oversized instance (low CPU + memory) |
+| COST003 | medium | Unattached block volume |
+| COST004 | low | Unused reserved public IP |
+| COST005 | low | Snapshot older than 90 days |
+| COST006 | low | Instance stopped >30 days |
+| GOV001 | low | Missing `env`/`owner` tags (cost attribution) |
+
+Savings are **estimates** derived from each resource's `monthly_cost`
+field in the inventory (oversized = roughly half, assuming one size down).
+They are not billing guarantees.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    A[Demo inventory<br/>synthetic] --> D[Scanner]
+    B[Inventory JSON file<br/>any provider] --> D
+    C[AWS provider<br/>boto3, read-only, beta] --> D
+    D --> E[13 rules<br/>security · cost · governance]
+    E --> F[ScanResult<br/>score · findings · savings]
+    F --> G[Reports<br/>text · JSON · Markdown · HTML]
+    F --> H[Local dashboard<br/>/ and /api/findings]
+    F --> I[Alerts<br/>log file · webhook]
+```
+
+Design choice: the core never talks to a cloud API. Providers only have to
+emit the inventory shape, so every rule is testable offline, scans are
+reproducible, and adding GCP/Azure later means writing one collector, not
+touching the rules.
+
+## Usage
+
+```bash
+# Scan your own inventory file
+python3 -m guardian scan --inventory examples/sample_inventory.json
+
+# Reports
+python3 -m guardian scan --demo --format json
+python3 -m guardian scan --demo --format markdown -o report.md
+python3 -m guardian scan --demo --format html -o report.html
+
+# CI gate: fail the build on critical findings
+python3 -m guardian scan --inventory inventory.json --fail-on critical
+
+# Alerts
+GUARDIAN_WEBHOOK_URL=https://hooks.example.com/... \
+  python3 -m guardian scan --demo --webhook --alert-log alerts.jsonl
+
+# AWS (beta, read-only): needs boto3 and read-only credentials in the
+# standard AWS credential chain — never commit keys.
+pip install -r requirements-aws.txt
+python3 -m guardian scan --aws --region ap-south-1
+
+# Docker
+docker build -t guardian . && docker run --rm guardian scan --demo
+```
+
+See [INSTRUCTIONS.md](INSTRUCTIONS.md) for setup, the inventory schema,
+how to add a rule, and how to verify everything. Change history is in
+[CHANGELOG.md](CHANGELOG.md).
+
+## Tests
+
+```bash
+python3 -m unittest discover -s tests -v   # 23 tests, no dependencies
+# or: pip install pytest && pytest -q
+```
+
+## Roadmap
+
+- [ ] Verify the AWS provider against a real (sandbox) account; add
+      CloudWatch CPU/memory so idle/oversized rules work on live data
+- [ ] GCP provider (read-only) emitting the same inventory shape
+- [ ] More rules: public snapshots, unencrypted AMIs, root-account usage,
+      unused IAM users, load balancers with no healthy targets
+- [ ] Scheduled scans + diffing ("what changed since yesterday")
+- [ ] Cost trend history in the dashboard
+- [ ] Terraform/IaC scanning mode (find the risk before it is deployed)
+
+## Honest limitations
+
+- Demo/sample data is synthetic; costs are illustrative.
+- The AWS provider is beta and unverified against a real account.
+- Savings are estimates from inventory fields, not provider billing data.
+- The dashboard is a local viewing tool (binds to 127.0.0.1); do not
+  expose it to the internet as-is.
+- This is a learning/portfolio project, not a replacement for a
+  commercial CSPM tool.
+
+## License
+
+MIT — see [LICENSE](LICENSE).
