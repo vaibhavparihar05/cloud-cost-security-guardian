@@ -87,8 +87,8 @@ class ScanResult:
         """
         deductions = {Severity.CRITICAL: 15, Severity.HIGH: 8,
                       Severity.MEDIUM: 3, Severity.LOW: 1, Severity.INFO: 0}
-        caps = {Severity.CRITICAL: 60, Severity.HIGH: 40,
-                Severity.MEDIUM: 20, Severity.LOW: 10, Severity.INFO: 0}
+        caps = {Severity.CRITICAL: 45, Severity.HIGH: 30,
+                Severity.MEDIUM: 15, Severity.LOW: 10, Severity.INFO: 0}
         spent: dict[Severity, int] = {s: 0 for s in Severity}
         for f in self.findings:
             if f.category is Category.COST:

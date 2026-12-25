@@ -12,7 +12,7 @@ Inventory resource shape (all fields optional unless a rule needs them):
     }
 
 Supported types: storage_bucket, security_group, compute_instance,
-block_volume, database, iam_user, elastic_ip, snapshot, tls_certificate.
+block_volume, database, iam_user, elastic_ip, snapshot, tls_certificate, load_balancer.
 """
 
 from __future__ import annotations
@@ -268,6 +268,75 @@ def untagged_resource(r):
     return None
 
 
+def public_snapshot(r):
+    if r.get("type") != "snapshot":
+        return None
+    if r.get("public_access"):
+        return _f("SEC011", "Snapshot is publicly accessible",
+                  Severity.CRITICAL, Category.SECURITY, r,
+                  "Snapshot can be copied by anyone; it may contain full "
+                  "disk/database contents including secrets and user data.",
+                  "Make the snapshot private immediately and audit who may "
+                  "have copied it while it was public.")
+    return None
+
+
+def unused_iam_user(r):
+    if r.get("type") != "iam_user":
+        return None
+    idle = r.get("last_activity_days_ago")
+    if idle is not None and idle > 90:
+        return _f("SEC012", "IAM user inactive for over 90 days",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  f"No activity for {idle} days; dormant credentials are a "
+                  "quiet entry point if leaked.",
+                  "Disable the user's credentials, confirm with the owner, "
+                  "then delete the user if it is no longer needed.")
+    return None
+
+
+def database_without_backups(r):
+    if r.get("type") != "database":
+        return None
+    retention = r.get("backup_retention_days")
+    if retention is not None and retention <= 0:
+        return _f("SEC013", "Database has no automated backups",
+                  Severity.HIGH, Category.SECURITY, r,
+                  "Automated backup retention is 0 days; a bad deploy, "
+                  "deletion or corruption would be unrecoverable.",
+                  "Enable automated backups with at least 7 days retention "
+                  "(more for production) and test a restore.")
+    return None
+
+
+def bucket_without_versioning(r):
+    if r.get("type") != "storage_bucket":
+        return None
+    if r.get("versioning_enabled") is False:
+        return _f("SEC014", "Storage bucket versioning is disabled",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  "Overwrites and deletes are permanent without versioning; "
+                  "ransomware or a bad script can destroy the only copy.",
+                  "Enable versioning plus a lifecycle rule to expire old "
+                  "versions, so protection does not become unbounded cost.")
+    return None
+
+
+def idle_load_balancer(r):
+    if r.get("type") != "load_balancer":
+        return None
+    healthy = r.get("healthy_targets")
+    if healthy is not None and healthy == 0:
+        return _f("COST007", "Load balancer with no healthy targets",
+                  Severity.MEDIUM, Category.COST, r,
+                  "Load balancer bills hourly but routes traffic to zero "
+                  "healthy targets — either an outage or forgotten infra.",
+                  "Fix the targets if it should serve traffic; otherwise "
+                  "delete the load balancer and its listeners.",
+                  saving=r.get("monthly_cost", 0))
+    return None
+
+
 ALL_RULES = [
     public_storage_bucket,
     open_security_group,
@@ -282,4 +351,9 @@ ALL_RULES = [
     old_snapshot,
     stopped_instance_with_volume,
     untagged_resource,
+    public_snapshot,
+    unused_iam_user,
+    database_without_backups,
+    bucket_without_versioning,
+    idle_load_balancer,
 ]

@@ -15,9 +15,12 @@ from guardian import alerts, dashboard, report
 from guardian.cli import main as cli_main
 from guardian.models import Severity
 from guardian.providers.mock import demo_inventory
-from guardian.rules import (expiring_certificate, iam_user_risks,
+from guardian.diff import diff_reports
+from guardian.rules import (bucket_without_versioning, database_without_backups,
+                            expiring_certificate, iam_user_risks, idle_load_balancer,
                             idle_instance, open_security_group,
-                            oversized_instance, public_storage_bucket,
+                            oversized_instance, public_snapshot, public_storage_bucket,
+                            unused_iam_user,
                             unattached_volume, untagged_resource)
 from guardian.scanner import scan_inventory
 
@@ -169,7 +172,7 @@ class ScannerAndReportTests(unittest.TestCase):
     def test_reports_render(self):
         result = scan_inventory(demo_inventory())
         parsed = json.loads(report.to_json(result))
-        self.assertEqual(parsed["resources_scanned"], 13)
+        self.assertEqual(parsed["resources_scanned"], 15)
         self.assertIn("SEC001", report.to_text(result))
         self.assertIn("| critical | SEC001 |", report.to_markdown(result))
         html = report.to_html(result)
@@ -186,7 +189,7 @@ class ScannerAndReportTests(unittest.TestCase):
     def test_alert_summary_and_no_webhook_url(self):
         result = scan_inventory(demo_inventory())
         summary = alerts.alert_summary(result)
-        self.assertEqual(summary["counts_by_severity"]["critical"], 3)
+        self.assertEqual(summary["counts_by_severity"]["critical"], 4)
         self.assertFalse(alerts.send_webhook(result, url=""))
 
 
@@ -211,10 +214,74 @@ class CliAndDashboardTests(unittest.TestCase):
             with urllib.request.urlopen(
                     f"http://127.0.0.1:{port}/api/findings", timeout=5) as resp:
                 data = json.loads(resp.read().decode())
-                self.assertEqual(data["resources_scanned"], 13)
+                self.assertEqual(data["resources_scanned"], 15)
         finally:
             server.shutdown()
             server.server_close()
+
+
+class NewRuleTests(unittest.TestCase):
+    def test_public_snapshot_is_critical(self):
+        f = public_snapshot({"id": "s1", "type": "snapshot",
+                             "public_access": True})
+        self.assertEqual((f.rule_id, f.severity), ("SEC011", Severity.CRITICAL))
+        self.assertIsNone(public_snapshot(
+            {"id": "s1", "type": "snapshot", "public_access": False}))
+
+    def test_unused_iam_user(self):
+        f = unused_iam_user({"id": "u1", "type": "iam_user",
+                             "last_activity_days_ago": 120})
+        self.assertEqual(f.rule_id, "SEC012")
+        self.assertIsNone(unused_iam_user(
+            {"id": "u1", "type": "iam_user", "last_activity_days_ago": 5}))
+
+    def test_database_without_backups(self):
+        f = database_without_backups({"id": "db1", "type": "database",
+                                      "backup_retention_days": 0})
+        self.assertEqual((f.rule_id, f.severity), ("SEC013", Severity.HIGH))
+        self.assertIsNone(database_without_backups(
+            {"id": "db1", "type": "database", "backup_retention_days": 7}))
+
+    def test_bucket_without_versioning(self):
+        f = bucket_without_versioning({"id": "b1", "type": "storage_bucket",
+                                       "versioning_enabled": False})
+        self.assertEqual(f.rule_id, "SEC014")
+
+    def test_idle_load_balancer_saving(self):
+        f = idle_load_balancer({"id": "lb1", "type": "load_balancer",
+                                "healthy_targets": 0, "monthly_cost": 18.0})
+        self.assertEqual((f.rule_id, f.estimated_monthly_saving),
+                         ("COST007", 18.0))
+        self.assertIsNone(idle_load_balancer(
+            {"id": "lb1", "type": "load_balancer", "healthy_targets": 2}))
+
+
+class DiffTests(unittest.TestCase):
+    def _report(self, findings, score=50):
+        return {"account": "t", "scanned_at": "2026-12-25T00:00:00+00:00",
+                "security_score": score, "estimated_monthly_saving": 10.0,
+                "findings": findings}
+
+    def test_introduced_resolved_unchanged(self):
+        a = {"rule_id": "SEC001", "resource_id": "b1", "severity": "critical",
+             "title": "Public bucket"}
+        b = {"rule_id": "COST001", "resource_id": "i1", "severity": "medium",
+             "title": "Idle instance"}
+        c = {"rule_id": "SEC002", "resource_id": "sg1", "severity": "critical",
+             "title": "SSH open"}
+        diff = diff_reports(self._report([a, b], 40),
+                            self._report([b, c], 55))
+        self.assertEqual([f["rule_id"] for f in diff["introduced"]], ["SEC002"])
+        self.assertEqual([f["rule_id"] for f in diff["resolved"]], ["SEC001"])
+        self.assertEqual([f["rule_id"] for f in diff["unchanged"]], ["COST001"])
+        self.assertEqual((diff["score_before"], diff["score_after"]), (40, 55))
+
+    def test_identical_reports_have_no_change(self):
+        report = self._report([{"rule_id": "SEC001", "resource_id": "b1",
+                                "severity": "critical", "title": "x"}])
+        diff = diff_reports(report, report)
+        self.assertEqual(diff["introduced"], [])
+        self.assertEqual(diff["resolved"], [])
 
 
 if __name__ == "__main__":

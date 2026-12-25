@@ -5,6 +5,7 @@ Examples:
     python -m guardian scan --inventory examples/sample_inventory.json --format html -o report.html
     python -m guardian scan --demo --fail-on critical        # CI gate
     python -m guardian serve --demo --port 8765              # local dashboard
+    python -m guardian diff old.json new.json --fail-on-new critical
     python -m guardian scan --aws --region ap-south-1        # read-only, beta
 """
 
@@ -15,6 +16,7 @@ import json
 import sys
 
 from . import alerts, dashboard, report
+from .diff import diff_reports, diff_to_json, diff_to_text
 from .models import Severity
 from .providers.mock import demo_inventory
 from .scanner import scan_inventory
@@ -72,12 +74,35 @@ def main(argv=None) -> int:
     scan.add_argument("--webhook", action="store_true",
                       help="POST an alert summary to $GUARDIAN_WEBHOOK_URL")
 
+    diff = sub.add_parser("diff", help="compare two saved JSON scan reports")
+    diff.add_argument("old", metavar="OLD.json")
+    diff.add_argument("new", metavar="NEW.json")
+    diff.add_argument("--format", choices=["text", "json"], default="text")
+    diff.add_argument("--fail-on-new", choices=[s.value for s in Severity],
+                      help="exit 1 if a NEW finding is at or above this severity")
+
     serve = sub.add_parser("serve", help="serve the local dashboard")
     _add_input_args(serve)
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
 
     args = parser.parse_args(argv)
+
+    if args.command == "diff":
+        with open(args.old, encoding="utf-8") as fh:
+            old = json.load(fh)
+        with open(args.new, encoding="utf-8") as fh:
+            new = json.load(fh)
+        diff = diff_reports(old, new)
+        sys.stdout.write(diff_to_json(diff) + "\n" if args.format == "json"
+                         else diff_to_text(diff))
+        if args.fail_on_new:
+            floor = Severity(args.fail_on_new).rank
+            if any(Severity(f["severity"]).rank >= floor
+                   for f in diff["introduced"]):
+                return 1
+        return 0
+
     result = scan_inventory(_load_inventory(args))
 
     if args.command == "serve":

@@ -8,6 +8,7 @@
       "region": "ap-south-1",
       "public_access": true,
       "encrypted": true,
+      "versioning_enabled": false,
       "monthly_cost": 6.2,
       "tags": {
         "env": "prod",
@@ -108,6 +109,7 @@
       "region": "ap-south-1",
       "publicly_accessible": true,
       "encrypted": true,
+      "backup_retention_days": 0,
       "monthly_cost": 95.0,
       "tags": {
         "env": "prod",
@@ -123,7 +125,8 @@
       "attached_policies": [
         "AdministratorAccess"
       ],
-      "access_key_age_days": 214
+      "access_key_age_days": 214,
+      "last_activity_days_ago": 160
     },
     {
       "id": "eip-unused",
@@ -152,6 +155,30 @@
       "type": "tls_certificate",
       "name": "example.com",
       "expires_on": "2027-01-06"
+    },
+    {
+      "id": "snap-public-copy",
+      "type": "snapshot",
+      "name": "shared-debug-copy",
+      "age_days": 20,
+      "public_access": true,
+      "monthly_cost": 2.4,
+      "tags": {
+        "env": "dev",
+        "owner": "backend"
+      }
+    },
+    {
+      "id": "lb-old-marketing",
+      "type": "load_balancer",
+      "name": "old-marketing-lb",
+      "region": "ap-south-1",
+      "healthy_targets": 0,
+      "monthly_cost": 18.0,
+      "tags": {
+        "env": "prod",
+        "owner": "backend"
+      }
     },
     {
       "id": "i-stopped-legacy",

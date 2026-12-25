@@ -6,4 +6,4 @@ or oversized instances, orphaned volumes/IPs, stale snapshots), then
 reports findings with fixes and estimated savings.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
