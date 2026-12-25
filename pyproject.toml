@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cloud-cost-security-guardian"
+version = "0.1.0"
+description = "Scan a cloud inventory for security risks and cost waste, with fixes and estimated savings."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+authors = [{ name = "Vaibhav Parihar" }]
+dependencies = []
+
+[project.optional-dependencies]
+aws = ["boto3>=1.34"]
+
+[project.scripts]
+guardian = "guardian.cli:main"
+
+[tool.setuptools]
+packages = ["guardian", "guardian.providers"]

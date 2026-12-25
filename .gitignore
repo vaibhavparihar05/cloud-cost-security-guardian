@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.env
+alerts.jsonl
+report.html
+.venv/

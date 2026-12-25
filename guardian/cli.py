@@ -1,0 +1,119 @@
+"""Command-line interface.
+
+Examples:
+    python -m guardian scan --demo
+    python -m guardian scan --inventory examples/sample_inventory.json --format html -o report.html
+    python -m guardian scan --demo --fail-on critical        # CI gate
+    python -m guardian serve --demo --port 8765              # local dashboard
+    python -m guardian scan --aws --region ap-south-1        # read-only, beta
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+
+from . import alerts, dashboard, report
+from .models import Severity
+from .providers.mock import demo_inventory
+from .scanner import scan_inventory
+
+_FORMATS = {"text": report.to_text, "json": report.to_json,
+            "markdown": report.to_markdown, "html": report.to_html}
+
+
+def _load_inventory(args) -> dict:
+    if args.demo:
+        return demo_inventory()
+    if args.aws:
+        from .providers.aws import collect_inventory
+        return collect_inventory(region=args.region)
+    if args.inventory:
+        with open(args.inventory, encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, list):  # bare list of resources is accepted
+            data = {"account": args.inventory, "resources": data}
+        return data
+    raise SystemExit("Choose an input: --demo, --inventory FILE, or --aws.")
+
+
+def _add_input_args(parser):
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--demo", action="store_true",
+                       help="scan the built-in synthetic demo inventory")
+    group.add_argument("--inventory", metavar="FILE",
+                       help="scan an inventory JSON file (see examples/)")
+    group.add_argument("--aws", action="store_true",
+                       help="collect a read-only inventory from AWS (beta, "
+                            "needs boto3 + read-only credentials)")
+    parser.add_argument("--region", default="ap-south-1",
+                        help="AWS region for --aws (default ap-south-1)")
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="guardian",
+        description="Scan a cloud inventory for security risks and cost waste.")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    scan = sub.add_parser("scan", help="run a scan and print/write a report")
+    _add_input_args(scan)
+    scan.add_argument("--format", choices=sorted(_FORMATS), default="text")
+    scan.add_argument("-o", "--output", metavar="FILE",
+                      help="write the report to FILE instead of stdout")
+    scan.add_argument("--min-severity", choices=[s.value for s in Severity],
+                      help="only show findings at or above this severity")
+    scan.add_argument("--fail-on", choices=[s.value for s in Severity],
+                      help="exit 1 if any finding is at or above this "
+                           "severity (CI gate)")
+    scan.add_argument("--alert-log", metavar="FILE",
+                      help="append a JSON alert summary line to FILE")
+    scan.add_argument("--webhook", action="store_true",
+                      help="POST an alert summary to $GUARDIAN_WEBHOOK_URL")
+
+    serve = sub.add_parser("serve", help="serve the local dashboard")
+    _add_input_args(serve)
+    serve.add_argument("--host", default="127.0.0.1")
+    serve.add_argument("--port", type=int, default=8765)
+
+    args = parser.parse_args(argv)
+    result = scan_inventory(_load_inventory(args))
+
+    if args.command == "serve":
+        dashboard.serve(result, host=args.host, port=args.port)
+        return 0
+
+    if args.min_severity:
+        floor = Severity(args.min_severity).rank
+        result.findings = [f for f in result.findings
+                           if f.severity.rank >= floor]
+
+    output = _FORMATS[args.format](result)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(output)
+        print(f"Report written to {args.output} "
+              f"({len(result.findings)} findings, "
+              f"score {result.security_score}/100, est. saving "
+              f"{result.estimated_monthly_saving:.2f}/month)")
+    else:
+        sys.stdout.write(output)
+
+    if args.alert_log:
+        alerts.append_log(result, args.alert_log)
+    if args.webhook:
+        ok = alerts.send_webhook(result)
+        print("Webhook alert sent." if ok else
+              "Webhook alert not sent (check GUARDIAN_WEBHOOK_URL).",
+              file=sys.stderr)
+
+    if args.fail_on:
+        floor = Severity(args.fail_on).rank
+        if any(f.severity.rank >= floor for f in result.findings):
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
