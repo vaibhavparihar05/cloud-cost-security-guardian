@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.1.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.2.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -31,7 +31,7 @@ python3 -m guardian serve --demo           # dashboard at http://127.0.0.1:8765
 
 The demo inventory is **synthetic** (invented resources, illustrative
 costs) and deliberately unhealthy, so you can see every rule family fire:
-17 findings, score 15/100, ~163/month estimated waste. A healthy inventory
+22 findings, score 11/100, ~181/month estimated waste. A healthy inventory
 scores 100 with no findings (covered by tests).
 
 ![Demo scan summary](docs/screenshots/demo-summary.png)
@@ -40,19 +40,22 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.1.0)
+## What works today (v0.2.0)
 
-- **13 rules** across security (SEC001–SEC010), cost (COST001–COST006) and
+- **18 rules** across security (SEC001–SEC014), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
 - **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
   filtering, and `--fail-on critical` as a CI gate (exit code 1).
 - **Local dashboard** (standard library only, no dependencies) serving the
   HTML report at `/` and machine-readable JSON at `/api/findings`.
+- **Scan diffing**: `guardian diff old.json new.json` shows new, resolved
+  and unchanged findings plus score/saving movement, with
+  `--fail-on-new critical` as a regression gate.
 - **Alerts**: append-only JSON alert log and an optional webhook POST
   (URL from `GUARDIAN_WEBHOOK_URL`, never from code).
 - **Inventory-file input**: scan any JSON inventory matching the documented
   schema (`examples/sample_inventory.json`), so the core is provider-neutral.
-- **23 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **30 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
   groups/instances/volumes/IPs and IAM users. It is implemented against
@@ -80,6 +83,11 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 | COST004 | low | Unused reserved public IP |
 | COST005 | low | Snapshot older than 90 days |
 | COST006 | low | Instance stopped >30 days |
+| SEC011 | critical | Publicly accessible snapshot |
+| SEC012 | medium | IAM user inactive >90 days |
+| SEC013 | high | Database with no automated backups |
+| SEC014 | medium | Storage bucket versioning disabled |
+| COST007 | medium | Load balancer with no healthy targets |
 | GOV001 | low | Missing `env`/`owner` tags (cost attribution) |
 
 Savings are **estimates** derived from each resource's `monthly_cost`
@@ -93,7 +101,7 @@ flowchart LR
     A[Demo inventory<br/>synthetic] --> D[Scanner]
     B[Inventory JSON file<br/>any provider] --> D
     C[AWS provider<br/>boto3, read-only, beta] --> D
-    D --> E[13 rules<br/>security · cost · governance]
+    D --> E[18 rules<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
     F --> H[Local dashboard<br/>/ and /api/findings]
@@ -119,6 +127,10 @@ python3 -m guardian scan --demo --format html -o report.html
 # CI gate: fail the build on critical findings
 python3 -m guardian scan --inventory inventory.json --fail-on critical
 
+# What changed since the last scan? (regression gate on new criticals)
+python3 -m guardian scan --demo --format json -o today.json
+python3 -m guardian diff yesterday.json today.json --fail-on-new critical
+
 # Alerts
 GUARDIAN_WEBHOOK_URL=https://hooks.example.com/... \
   python3 -m guardian scan --demo --webhook --alert-log alerts.jsonl
@@ -139,7 +151,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 23 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 30 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -148,9 +160,11 @@ python3 -m unittest discover -s tests -v   # 23 tests, no dependencies
 - [ ] Verify the AWS provider against a real (sandbox) account; add
       CloudWatch CPU/memory so idle/oversized rules work on live data
 - [ ] GCP provider (read-only) emitting the same inventory shape
-- [ ] More rules: public snapshots, unencrypted AMIs, root-account usage,
-      unused IAM users, load balancers with no healthy targets
-- [ ] Scheduled scans + diffing ("what changed since yesterday")
+- [x] More rules: public snapshots, unused IAM users, load balancers
+      with no healthy targets, DB backups, bucket versioning (v0.2.0)
+- [x] Scan diffing — new/resolved/unchanged findings (v0.2.0)
+- [ ] More rules: unencrypted AMIs, root-account usage, public AMIs
+- [ ] Scheduled scans with saved report history
 - [ ] Cost trend history in the dashboard
 - [ ] Terraform/IaC scanning mode (find the risk before it is deployed)
 

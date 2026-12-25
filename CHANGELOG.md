@@ -4,6 +4,25 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.2.0] — 2026-12-25
+
+### Added
+- 5 new rules (18 total): SEC011 public snapshot (critical), SEC012 IAM
+  user inactive >90 days, SEC013 database with no automated backups,
+  SEC014 bucket versioning disabled, COST007 load balancer with no
+  healthy targets. Demo inventory extended to 15 synthetic resources
+  (22 findings, score 11/100, ~181/month estimated waste).
+- Scan diffing: `guardian diff OLD.json NEW.json` reports new, resolved
+  and unchanged findings plus score/saving movement, with
+  `--fail-on-new <severity>` as a CI regression gate (text or JSON).
+- 7 new unit tests (30 total).
+
+### Changed
+- Security-score per-severity caps now sum to 100 (critical 45, high 30,
+  medium 15, low 10) so no single severity family can dominate the score.
+- Sample inventory/report, dashboard HTML and demo summary image
+  regenerated from the v0.2.0 demo scan.
+
 ## [0.1.0] — 2026-12-25
 
 First working release. Built and verified locally with synthetic data at
