@@ -284,5 +284,72 @@ class DiffTests(unittest.TestCase):
         self.assertEqual(diff["resolved"], [])
 
 
+class GcpMapperTests(unittest.TestCase):
+    """GCP mappers are pure functions over API-shaped dicts (synthetic)."""
+
+    def test_public_bucket_via_allusers(self):
+        from guardian.providers.gcp import bucket_to_resource
+        r = bucket_to_resource({
+            "name": "uploads", "location": "ASIA-SOUTH1",
+            "versioning_enabled": True, "labels": {"env": "prod", "owner": "x"},
+            "iam_bindings": [{"role": "roles/storage.objectViewer",
+                              "members": ["allUsers"]}]})
+        self.assertTrue(r["public_access"])
+        result = scan([r])
+        self.assertIn("SEC001", rule_ids(result))
+
+    def test_private_bucket_is_clean(self):
+        from guardian.providers.gcp import bucket_to_resource
+        r = bucket_to_resource({
+            "name": "assets", "versioning_enabled": True,
+            "labels": {"env": "prod", "owner": "x"},
+            "iam_bindings": [{"role": "roles/storage.objectViewer",
+                              "members": ["serviceAccount:app@p.iam"]}]})
+        self.assertFalse(r["public_access"])
+        self.assertEqual(scan([r]).findings, [])
+
+    def test_firewall_ssh_open_to_world(self):
+        from guardian.providers.gcp import firewall_to_resource
+        r = firewall_to_resource({
+            "name": "allow-ssh", "direction": "INGRESS",
+            "sourceRanges": ["0.0.0.0/0"],
+            "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}]})
+        self.assertIn("SEC002", rule_ids(scan([r])))
+
+    def test_firewall_port_range_expands_to_sensitive_ports(self):
+        from guardian.providers.gcp import firewall_to_resource
+        r = firewall_to_resource({
+            "name": "wide", "direction": "INGRESS",
+            "sourceRanges": ["0.0.0.0/0"],
+            "allowed": [{"IPProtocol": "tcp", "ports": ["0-65535"]}]})
+        ports = {i["port"] for i in r["ingress_rules"]}
+        self.assertTrue({22, 3306, 5432} <= ports)
+
+    def test_egress_firewall_ignored(self):
+        from guardian.providers.gcp import firewall_to_resource
+        r = firewall_to_resource({
+            "name": "out", "direction": "EGRESS",
+            "sourceRanges": ["0.0.0.0/0"],
+            "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}]})
+        self.assertEqual(r["ingress_rules"], [])
+
+    def test_instance_disk_address_mapping(self):
+        from guardian.providers.gcp import (address_to_resource,
+                                            disk_to_resource,
+                                            instance_to_resource)
+        inst = instance_to_resource({"id": 123, "name": "vm-1",
+                                     "status": "RUNNING",
+                                     "zone": "zones/asia-south1-a",
+                                     "labels": {"env": "prod", "owner": "x"}})
+        self.assertEqual((inst["state"], inst["region"]),
+                         ("running", "asia-south1-a"))
+        disk = disk_to_resource({"id": 9, "name": "orphan", "users": [],
+                                 "labels": {"env": "dev", "owner": "x"}})
+        self.assertIn("COST003", rule_ids(scan([disk])))
+        addr = address_to_resource({"id": 5, "name": "ip", "users": [],
+                                    "labels": {"env": "dev", "owner": "x"}})
+        self.assertIn("COST004", rule_ids(scan([addr])))
+
+
 if __name__ == "__main__":
     unittest.main()

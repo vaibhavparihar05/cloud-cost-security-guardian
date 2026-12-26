@@ -31,13 +31,18 @@ def _load_inventory(args) -> dict:
     if args.aws:
         from .providers.aws import collect_inventory
         return collect_inventory(region=args.region)
+    if args.gcp:
+        if not args.project:
+            raise SystemExit("--gcp needs --project PROJECT_ID.")
+        from .providers.gcp import collect_inventory
+        return collect_inventory(project=args.project)
     if args.inventory:
         with open(args.inventory, encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, list):  # bare list of resources is accepted
             data = {"account": args.inventory, "resources": data}
         return data
-    raise SystemExit("Choose an input: --demo, --inventory FILE, or --aws.")
+    raise SystemExit("Choose an input: --demo, --inventory FILE, --aws, or --gcp.")
 
 
 def _add_input_args(parser):
@@ -49,8 +54,13 @@ def _add_input_args(parser):
     group.add_argument("--aws", action="store_true",
                        help="collect a read-only inventory from AWS (beta, "
                             "needs boto3 + read-only credentials)")
+    group.add_argument("--gcp", action="store_true",
+                       help="collect a read-only inventory from GCP (beta, "
+                            "needs google-cloud libs + ADC credentials)")
     parser.add_argument("--region", default="ap-south-1",
                         help="AWS region for --aws (default ap-south-1)")
+    parser.add_argument("--project", metavar="PROJECT_ID",
+                        help="GCP project id for --gcp")
 
 
 def main(argv=None) -> int:
