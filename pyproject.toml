@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cloud-cost-security-guardian"
-version = "0.3.0"
+version = "0.4.0"
 description = "Scan a cloud inventory for security risks and cost waste, with fixes and estimated savings."
 readme = "README.md"
 requires-python = ">=3.10"

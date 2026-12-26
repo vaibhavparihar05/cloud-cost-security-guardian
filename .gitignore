@@ -2,5 +2,6 @@ __pycache__/
 *.pyc
 .env
 alerts.jsonl
+guardian-history/
 report.html
 .venv/

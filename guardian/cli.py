@@ -6,6 +6,8 @@ Examples:
     python -m guardian scan --demo --fail-on critical        # CI gate
     python -m guardian serve --demo --port 8765              # local dashboard
     python -m guardian diff old.json new.json --fail-on-new critical
+    python -m guardian scan --demo --history-dir guardian-history
+    python -m guardian history guardian-history   # score/findings trend
     python -m guardian scan --aws --region ap-south-1        # read-only, beta
 """
 
@@ -15,7 +17,7 @@ import argparse
 import json
 import sys
 
-from . import alerts, dashboard, report
+from . import alerts, dashboard, history, report
 from .diff import diff_reports, diff_to_json, diff_to_text
 from .models import Severity
 from .providers.mock import demo_inventory
@@ -83,6 +85,11 @@ def main(argv=None) -> int:
                       help="append a JSON alert summary line to FILE")
     scan.add_argument("--webhook", action="store_true",
                       help="POST an alert summary to $GUARDIAN_WEBHOOK_URL")
+    scan.add_argument("--history-dir", metavar="DIR",
+                      help="also save the full JSON report into DIR "
+                           "(timestamped, never overwritten) for "
+                           "`guardian history` trend reporting; pair with "
+                           "cron for scheduled scans")
 
     diff = sub.add_parser("diff", help="compare two saved JSON scan reports")
     diff.add_argument("old", metavar="OLD.json")
@@ -90,6 +97,14 @@ def main(argv=None) -> int:
     diff.add_argument("--format", choices=["text", "json"], default="text")
     diff.add_argument("--fail-on-new", choices=[s.value for s in Severity],
                       help="exit 1 if a NEW finding is at or above this severity")
+
+    hist = sub.add_parser("history",
+                          help="summarise saved scan reports in a directory")
+    hist.add_argument("directory", metavar="DIR",
+                      help="directory written by scan --history-dir")
+    hist.add_argument("--format", choices=["text", "json"], default="text")
+    hist.add_argument("--limit", type=int, metavar="N",
+                      help="only show the most recent N scans")
 
     serve = sub.add_parser("serve", help="serve the local dashboard")
     _add_input_args(serve)
@@ -113,11 +128,26 @@ def main(argv=None) -> int:
                 return 1
         return 0
 
+    if args.command == "history":
+        rows = history.load_history(args.directory)
+        if args.limit:
+            rows = rows[-args.limit:]
+        sys.stdout.write(history.history_to_json(rows) + "\n"
+                         if args.format == "json"
+                         else history.history_to_text(rows))
+        return 0
+
     result = scan_inventory(_load_inventory(args))
 
     if args.command == "serve":
         dashboard.serve(result, host=args.host, port=args.port)
         return 0
+
+    if args.history_dir:
+        # Save before --min-severity filtering: history must hold the
+        # complete report, or trends/diffs against it would lie.
+        saved = history.save_report(result.to_dict(), args.history_dir)
+        print(f"Scan saved to history: {saved}", file=sys.stderr)
 
     if args.min_severity:
         floor = Severity(args.min_severity).rank

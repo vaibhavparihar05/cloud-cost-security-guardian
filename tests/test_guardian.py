@@ -5,13 +5,16 @@ Run with either:
     pytest -q                                    (if pytest installed)
 """
 
+import io
 import json
+import os
+import tempfile
 import threading
 import unittest
 import urllib.request
 from datetime import date, timedelta
 
-from guardian import alerts, dashboard, report
+from guardian import alerts, dashboard, history, report
 from guardian.cli import main as cli_main
 from guardian.models import Severity
 from guardian.providers.mock import demo_inventory
@@ -349,6 +352,80 @@ class GcpMapperTests(unittest.TestCase):
         addr = address_to_resource({"id": 5, "name": "ip", "users": [],
                                     "labels": {"env": "dev", "owner": "x"}})
         self.assertIn("COST004", rule_ids(scan([addr])))
+
+
+class HistoryTests(unittest.TestCase):
+    def _report(self, scanned_at, score, findings, saving=10.0):
+        return {"account": "acct", "scanned_at": scanned_at,
+                "resources_scanned": 3, "security_score": score,
+                "counts_by_severity": {"critical": 1, "high": 2},
+                "estimated_monthly_saving": saving,
+                "findings": [{"rule_id": "SEC001"}] * findings}
+
+    def test_save_load_roundtrip_oldest_first(self):
+        with tempfile.TemporaryDirectory() as d:
+            history.save_report(
+                self._report("2026-12-26T10:00:00+00:00", 40, 5), d)
+            history.save_report(
+                self._report("2026-12-25T10:00:00+00:00", 25, 9), d)
+            rows = history.load_history(d)
+            self.assertEqual([r["security_score"] for r in rows], [25, 40])
+            self.assertEqual(rows[0]["findings"], 9)
+            self.assertEqual(rows[0]["critical"], 1)
+
+    def test_same_timestamp_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as d:
+            r = self._report("2026-12-26T10:00:00+00:00", 40, 5)
+            first = history.save_report(r, d)
+            second = history.save_report(r, d)
+            self.assertNotEqual(first, second)
+            self.assertEqual(len(history.load_history(d)), 2)
+
+    def test_malformed_and_foreign_files_are_skipped(self):
+        with tempfile.TemporaryDirectory() as d:
+            history.save_report(
+                self._report("2026-12-26T10:00:00+00:00", 40, 5), d)
+            with open(os.path.join(d, "broken.json"), "w") as fh:
+                fh.write("{not json")
+            with open(os.path.join(d, "other.json"), "w") as fh:
+                json.dump({"unrelated": True}, fh)
+            with open(os.path.join(d, "notes.txt"), "w") as fh:
+                fh.write("hello")
+            self.assertEqual(len(history.load_history(d)), 1)
+
+    def test_missing_directory_is_empty_history(self):
+        self.assertEqual(history.load_history("/nonexistent-dir-xyz"), [])
+        self.assertIn("No saved scans", history.history_to_text([]))
+
+    def test_trend_movement(self):
+        rows = [
+            {"scanned_at": "2026-12-25", "security_score": 25,
+             "findings": 9, "estimated_monthly_saving": 100.0},
+            {"scanned_at": "2026-12-26", "security_score": 40,
+             "findings": 5, "estimated_monthly_saving": 60.5},
+        ]
+        t = history.trend(rows)
+        self.assertEqual((t["score_change"], t["findings_change"]), (15, -4))
+        self.assertEqual(t["saving_change"], -39.5)
+        self.assertEqual((t["score_best"], t["score_worst"]), (40, 25))
+
+    def test_cli_scan_saves_full_history_despite_min_severity(self):
+        with tempfile.TemporaryDirectory() as d:
+            hist_dir = os.path.join(d, "hist")
+            out = io.StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(out):
+                rc = cli_main(["scan", "--demo", "--min-severity",
+                               "critical", "--history-dir", hist_dir])
+            self.assertEqual(rc, 0)
+            rows = history.load_history(hist_dir)
+            self.assertEqual(len(rows), 1)
+            # Full demo report (22 findings), not the critical-only view.
+            self.assertEqual(rows[0]["findings"], 22)
+            with contextlib.redirect_stdout(out):
+                rc = cli_main(["history", hist_dir, "--format", "json"])
+            self.assertEqual(rc, 0)
+            self.assertIn('"scans": 1', out.getvalue())
 
 
 if __name__ == "__main__":

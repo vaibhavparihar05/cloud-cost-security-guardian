@@ -4,6 +4,21 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.4.0] — 2026-12-26
+
+### Added
+- Scan history: `guardian scan --history-dir DIR` saves the full JSON
+  report under a timestamped name (atomic write, never overwrites an
+  existing report; saved before `--min-severity` filtering so history
+  is always complete). `guardian history DIR [--format json] [--limit N]`
+  lists saved scans oldest-first with score, findings, critical/high
+  counts and estimated saving, plus the overall trend. Malformed or
+  foreign files in the directory are skipped; a missing directory is an
+  empty history. Pair with cron/Task Scheduler for scheduled scans at
+  zero cloud cost. `guardian-history/` is git-ignored.
+- 6 new unit tests for history save/load/trend and the CLI wiring
+  (42 total).
+
 ## [0.3.0] — 2026-12-26
 
 ### Added

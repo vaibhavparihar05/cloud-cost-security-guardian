@@ -24,7 +24,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 36 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 42 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -76,6 +76,32 @@ python3 -m guardian diff yesterday.json today.json --fail-on-new critical
 A finding's identity is `(rule_id, resource_id)`. The diff reports new,
 resolved and unchanged findings plus score/saving movement; `--fail-on-new`
 exits 1 when a new finding at/above that severity appeared (regression gate).
+
+## Scan history (scheduled scans)
+
+```bash
+python3 -m guardian scan --inventory inventory.json --history-dir guardian-history
+python3 -m guardian history guardian-history            # table + trend
+python3 -m guardian history guardian-history --format json --limit 7
+```
+
+Each scan saves its full JSON report into the directory under a
+timestamped name; an existing report is never overwritten (a numeric
+suffix is added instead), and the save happens before `--min-severity`
+filtering so history always holds the complete report. `history` reads
+only files that look like Guardian reports — malformed or foreign files
+are skipped, and a missing directory is an empty history, not an error.
+For scheduled scans, run the scan line from cron (Linux/macOS) or Task
+Scheduler (Windows), e.g. daily at 09:00:
+
+```cron
+0 9 * * * cd /path/to/cloud-cost-security-guardian && python3 -m guardian scan --inventory inventory.json --history-dir guardian-history
+```
+
+Saved reports can also be fed to `guardian diff` to see exactly which
+findings appeared or were resolved between two dates. The default
+`guardian-history/` directory is git-ignored; history is your data, not
+something to commit by accident.
 
 ## AWS mode (beta, read-only)
 
@@ -136,16 +162,17 @@ guardian/
   models.py        Finding, ScanResult, severity/category, scoring
   rules.py         18 detection rules (pure functions)
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
+  history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
   report.py        text / JSON / Markdown / HTML renderers
   dashboard.py     local dashboard server (stdlib only)
   alerts.py        alert log + webhook
-  cli.py           argparse CLI (scan / serve)
+  cli.py           argparse CLI (scan / serve / diff / history)
   providers/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             36 unit tests (unittest; pytest-compatible)
+tests/             42 unit tests (unittest; pytest-compatible)
 examples/          sample inventory + generated sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```
