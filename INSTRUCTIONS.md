@@ -24,7 +24,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 30 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 36 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -91,6 +91,21 @@ account**. Only list/describe/get calls are used; nothing is created or
 modified. Verify the collected inventory against your console before
 trusting findings, and do not run it against production first.
 
+## GCP mode (beta, read-only)
+
+```bash
+pip install -r requirements-gcp.txt
+# Credentials via Application Default Credentials (gcloud auth
+# application-default login, GOOGLE_APPLICATION_CREDENTIALS, or workload
+# identity) with a read-only role such as roles/viewer. Never commit keys.
+python3 -m guardian scan --gcp --project my-project-id
+```
+
+Status: mapping functions are unit-tested against synthetic API-shaped
+objects; the live collector is **not yet verified against a real GCP
+project**. Only list/get calls are used. Verify the collected inventory
+against the console before trusting findings, sandbox project first.
+
 ## Alerts
 
 ```bash
@@ -129,7 +144,8 @@ guardian/
   providers/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta)
-tests/             30 unit tests (unittest; pytest-compatible)
+    gcp.py         google-cloud read-only collector (beta, mappers tested)
+tests/             36 unit tests (unittest; pytest-compatible)
 examples/          sample inventory + generated sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

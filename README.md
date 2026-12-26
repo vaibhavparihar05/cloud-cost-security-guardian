@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.2.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.3.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,7 +40,7 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.2.0)
+## What works today (v0.3.0)
 
 - **18 rules** across security (SEC001–SEC014), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
@@ -55,13 +55,19 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   (URL from `GUARDIAN_WEBHOOK_URL`, never from code).
 - **Inventory-file input**: scan any JSON inventory matching the documented
   schema (`examples/sample_inventory.json`), so the core is provider-neutral.
-- **30 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **36 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
   groups/instances/volumes/IPs and IAM users. It is implemented against
   the boto3 API but **not yet verified against a real AWS account** — it is
   developed and tested with synthetic data at zero cost. Run it first on a
   sandbox account with a read-only policy and sanity-check the inventory.
+- **GCP provider (beta)**: read-only collector for Cloud Storage buckets
+  (public-access via IAM bindings), Compute instances, VPC firewall rules
+  (mapped to security groups, port ranges expanded), persistent disks and
+  reserved addresses. The mapping layer is unit-tested offline against
+  API-shaped synthetic objects; the live collector is **not yet verified
+  against a real GCP project**. Same sandbox-first advice.
 
 ## Rules catalogue
 
@@ -100,7 +106,7 @@ They are not billing guarantees.
 flowchart LR
     A[Demo inventory<br/>synthetic] --> D[Scanner]
     B[Inventory JSON file<br/>any provider] --> D
-    C[AWS provider<br/>boto3, read-only, beta] --> D
+    C[AWS / GCP providers<br/>read-only, beta] --> D
     D --> E[18 rules<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
@@ -140,6 +146,11 @@ GUARDIAN_WEBHOOK_URL=https://hooks.example.com/... \
 pip install -r requirements-aws.txt
 python3 -m guardian scan --aws --region ap-south-1
 
+# GCP (beta, read-only): needs google-cloud libs + Application Default
+# Credentials with a read-only role. Never commit service-account keys.
+pip install -r requirements-gcp.txt
+python3 -m guardian scan --gcp --project my-project-id
+
 # Docker
 docker build -t guardian . && docker run --rm guardian scan --demo
 ```
@@ -151,7 +162,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 30 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 36 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -159,7 +170,7 @@ python3 -m unittest discover -s tests -v   # 30 tests, no dependencies
 
 - [ ] Verify the AWS provider against a real (sandbox) account; add
       CloudWatch CPU/memory so idle/oversized rules work on live data
-- [ ] GCP provider (read-only) emitting the same inventory shape
+- [x] GCP provider (read-only, beta) emitting the same inventory shape (v0.3.0)
 - [x] More rules: public snapshots, unused IAM users, load balancers
       with no healthy targets, DB backups, bucket versioning (v0.2.0)
 - [x] Scan diffing — new/resolved/unchanged findings (v0.2.0)
@@ -171,7 +182,8 @@ python3 -m unittest discover -s tests -v   # 30 tests, no dependencies
 ## Honest limitations
 
 - Demo/sample data is synthetic; costs are illustrative.
-- The AWS provider is beta and unverified against a real account.
+- The AWS and GCP providers are beta and unverified against real
+  cloud accounts/projects; their mapping layers are unit-tested offline.
 - Savings are estimates from inventory fields, not provider billing data.
 - The dashboard is a local viewing tool (binds to 127.0.0.1); do not
   expose it to the internet as-is.

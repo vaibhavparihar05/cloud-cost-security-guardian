@@ -4,6 +4,19 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.3.0] — 2026-12-26
+
+### Added
+- GCP provider (beta): pure, unit-tested mapping functions for Cloud
+  Storage buckets (public access via allUsers/allAuthenticatedUsers IAM
+  bindings), Compute instances, VPC firewall rules (ingress allow rules
+  mapped to security groups; port ranges expanded to sensitive ports),
+  persistent disks, snapshots and reserved addresses — plus an optional
+  read-only live collector (`guardian scan --gcp --project ID`,
+  `requirements-gcp.txt`). Live collector not yet verified against a
+  real GCP project; developed at zero cost with synthetic data.
+- 6 new unit tests for the GCP mappers (36 total).
+
 ## [0.2.0] — 2026-12-25
 
 ### Added
