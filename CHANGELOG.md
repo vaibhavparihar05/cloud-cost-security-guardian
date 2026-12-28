@@ -4,6 +4,25 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.6.0] — 2026-12-28
+
+### Added
+- Dashboard cost/score trend from saved scan history (roadmap item):
+  `guardian serve --history-dir DIR` adds a trend section to the local
+  dashboard — inline-SVG charts for security score, findings and
+  estimated saving (oldest to newest, zero external dependencies) plus
+  a per-scan table — and serves the same data as JSON at
+  `/api/history` (`configured`, `scans`, `trend`). History is re-read
+  on every request, so scheduled scans saved while the dashboard runs
+  appear without a restart. Missing/empty/malformed history renders an
+  explanatory empty state instead of erroring; malformed numbers in a
+  hand-edited report render as 0, and history text is HTML-escaped.
+  Savings stay labelled estimates and demo history synthetic.
+- 7 new unit tests for trend rendering (multi/empty/single/malformed)
+  and the dashboard history API (55 total). Demo unchanged: 15
+  synthetic resources, 22 findings, score 11/100, ~181/month estimated
+  waste; 20 rules; AWS/GCP providers still beta/unverified.
+
 ## [0.5.0] — 2026-12-27
 
 ### Added

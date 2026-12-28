@@ -15,6 +15,7 @@ python3 -m guardian scan --demo                 # text report, synthetic data
 python3 -m guardian scan --demo --format json   # machine-readable
 python3 -m guardian scan --demo --format html -o report.html
 python3 -m guardian serve --demo                # http://127.0.0.1:8765
+python3 -m guardian serve --demo --history-dir guardian-history  # + trend
 python3 -m guardian scan --inventory examples/sample_inventory.json
 ```
 
@@ -24,7 +25,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 48 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 55 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -100,6 +101,23 @@ Scheduler (Windows), e.g. daily at 09:00:
 0 9 * * * cd /path/to/cloud-cost-security-guardian && python3 -m guardian scan --inventory inventory.json --history-dir guardian-history
 ```
 
+To see the trend in the dashboard instead of the terminal:
+
+```bash
+python3 -m guardian serve --demo --history-dir guardian-history
+# http://127.0.0.1:8765/            trend charts + per-scan table
+# http://127.0.0.1:8765/api/history same data as JSON (scans + trend)
+```
+
+The trend section charts security score, findings and estimated saving
+oldest-to-newest as inline SVG (no external dependencies), with a
+per-scan table underneath. History is re-read on every request, so a
+scan saved by cron while the dashboard runs appears on the next reload.
+A missing, empty or malformed history directory shows an explanatory
+empty state — never an error page — and malformed numbers in a
+hand-edited report render as 0 rather than crashing the page. Savings
+stay labelled estimates; demo history is synthetic data.
+
 Saved reports can also be fed to `guardian diff` to see exactly which
 findings appeared or were resolved between two dates. The default
 `guardian-history/` directory is git-ignored; history is your data, not
@@ -166,15 +184,15 @@ guardian/
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
   history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
-  report.py        text / JSON / Markdown / HTML renderers
-  dashboard.py     local dashboard server (stdlib only)
+  report.py        text / JSON / Markdown / HTML renderers + trend charts
+  dashboard.py     local dashboard server (stdlib only, /api/history)
   alerts.py        alert log + webhook
   cli.py           argparse CLI (scan / serve / diff / history)
   providers/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             48 unit tests (unittest; pytest-compatible)
+tests/             55 unit tests (unittest; pytest-compatible)
 examples/          sample inventory + generated sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

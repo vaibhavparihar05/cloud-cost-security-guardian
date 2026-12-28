@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.5.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.6.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,14 +40,16 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.5.0)
+## What works today (v0.6.0)
 
 - **20 rules** across security (SEC001–SEC018), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
 - **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
   filtering, and `--fail-on critical` as a CI gate (exit code 1).
 - **Local dashboard** (standard library only, no dependencies) serving the
-  HTML report at `/` and machine-readable JSON at `/api/findings`.
+  HTML report at `/`, machine-readable JSON at `/api/findings`, and —
+  with `serve --history-dir DIR` — the saved-scan trend at `/` and
+  `/api/history`.
 - **Scan diffing**: `guardian diff old.json new.json` shows new, resolved
   and unchanged findings plus score/saving movement, with
   `--fail-on-new critical` as a regression gate.
@@ -56,11 +58,18 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   filtering so history is always complete), and `guardian history DIR`
   shows score/findings/estimated-saving per scan plus the overall trend.
   Pair with cron for scheduled scans at zero cloud cost.
+- **Dashboard trend**: `serve --history-dir DIR` adds inline-SVG charts
+  (score, findings, estimated saving — oldest to newest, no external
+  dependencies) and a per-scan table to the dashboard, plus the same
+  data as JSON at `/api/history`. History is re-read on every request,
+  so newly saved scheduled scans appear without a restart; a missing,
+  empty or malformed history directory renders an explanatory empty
+  state instead of erroring.
 - **Alerts**: append-only JSON alert log and an optional webhook POST
   (URL from `GUARDIAN_WEBHOOK_URL`, never from code).
 - **Inventory-file input**: scan any JSON inventory matching the documented
   schema (`examples/sample_inventory.json`), so the core is provider-neutral.
-- **48 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **55 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
   groups/instances/volumes/IPs and IAM users. It is implemented against
@@ -119,7 +128,7 @@ flowchart LR
     D --> E[20 rules<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
-    F --> H[Local dashboard<br/>/ and /api/findings]
+    F --> H[Local dashboard<br/>/ · /api/findings · /api/history]
     F --> I[Alerts<br/>log file · webhook]
     D --> J[History<br/>saved reports / trend]
 ```
@@ -150,6 +159,7 @@ python3 -m guardian diff yesterday.json today.json --fail-on-new critical
 # Scheduled scans + history trend (e.g. daily from cron)
 python3 -m guardian scan --inventory inventory.json --history-dir guardian-history
 python3 -m guardian history guardian-history
+python3 -m guardian serve --demo --history-dir guardian-history  # trend charts + /api/history
 
 # Alerts
 GUARDIAN_WEBHOOK_URL=https://hooks.example.com/... \
@@ -176,7 +186,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 48 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 55 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -191,7 +201,7 @@ python3 -m unittest discover -s tests -v   # 48 tests, no dependencies
 - [x] More rules: public/unencrypted machine images (AMI), root-account
       MFA/access-key/recent-use risks (v0.5.0)
 - [x] Scheduled scans with saved report history (v0.4.0)
-- [ ] Cost trend history in the dashboard
+- [x] Cost/score trend history in the dashboard (v0.6.0)
 - [ ] Terraform/IaC scanning mode (find the risk before it is deployed)
 
 ## Honest limitations

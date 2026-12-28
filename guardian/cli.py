@@ -8,6 +8,7 @@ Examples:
     python -m guardian diff old.json new.json --fail-on-new critical
     python -m guardian scan --demo --history-dir guardian-history
     python -m guardian history guardian-history   # score/findings trend
+    python -m guardian serve --demo --history-dir guardian-history
     python -m guardian scan --aws --region ap-south-1        # read-only, beta
 """
 
@@ -110,6 +111,11 @@ def main(argv=None) -> int:
     _add_input_args(serve)
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8765)
+    serve.add_argument("--history-dir", metavar="DIR",
+                       help="also show the saved-scan trend (score, "
+                            "findings, estimated saving) from DIR, "
+                            "written by scan --history-dir; served in "
+                            "the page and at /api/history")
 
     args = parser.parse_args(argv)
 
@@ -140,7 +146,8 @@ def main(argv=None) -> int:
     result = scan_inventory(_load_inventory(args))
 
     if args.command == "serve":
-        dashboard.serve(result, host=args.host, port=args.port)
+        dashboard.serve(result, host=args.host, port=args.port,
+                        history_dir=args.history_dir)
         return 0
 
     if args.history_dir:

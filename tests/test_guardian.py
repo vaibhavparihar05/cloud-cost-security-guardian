@@ -477,5 +477,124 @@ class HistoryTests(unittest.TestCase):
             self.assertIn('"scans": 1', out.getvalue())
 
 
+class DashboardTrendTests(unittest.TestCase):
+    def _rows(self):
+        return [
+            {"file": "a.json", "scanned_at": "2026-12-25T10:00:00+00:00",
+             "security_score": 25, "findings": 9, "critical": 3,
+             "high": 2, "estimated_monthly_saving": 100.0},
+            {"file": "b.json", "scanned_at": "2026-12-26T10:00:00+00:00",
+             "security_score": 40, "findings": 5, "critical": 1,
+             "high": 1, "estimated_monthly_saving": 60.5},
+            {"file": "c.json", "scanned_at": "2026-12-27T10:00:00+00:00",
+             "security_score": 55, "findings": 3, "critical": 0,
+             "high": 1, "estimated_monthly_saving": 20.0},
+        ]
+
+    def test_trend_section_charts_and_table_oldest_first(self):
+        html = report.history_trend_html(self._rows())
+        self.assertIn("Scan history trend", html)
+        self.assertEqual(html.count("<svg"), 3)  # score/findings/saving
+        self.assertIn("<polyline", html)
+        self.assertIn("25 → 55", html)
+        self.assertIn("9 → 3", html)
+        self.assertLess(html.index("2026-12-25"), html.index("2026-12-27"))
+        self.assertIn("estimates", html)
+        self.assertIn("synthetic", html)
+
+    def test_trend_empty_history_explains_how_to_save(self):
+        html = report.history_trend_html([])
+        self.assertIn("No saved scans", html)
+        self.assertIn("--history-dir", html)
+        self.assertNotIn("<svg", html)
+
+    def test_trend_single_scan_is_a_dot_with_note(self):
+        html = report.history_trend_html(self._rows()[:1])
+        self.assertIn("<circle", html)
+        self.assertNotIn("<polyline", html)
+        self.assertIn("save another", html)
+
+    def test_trend_malformed_rows_do_not_crash_and_escape(self):
+        rows = [{"scanned_at": "<script>alert(1)</script>",
+                 "security_score": "high", "findings": None,
+                 "critical": True, "high": "x",
+                 "estimated_monthly_saving": "lots"}]
+        html = report.history_trend_html(rows)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;", html)
+        self.assertIn("0/100", html)
+
+    def _get(self, server, path):
+        port = server.server_address[1]
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}",
+                                    timeout=5) as resp:
+            return resp.status, resp.read().decode()
+
+    def test_dashboard_history_api_and_page(self):
+        with tempfile.TemporaryDirectory() as d:
+            for scanned_at, score, findings in (
+                    ("2026-12-25T10:00:00+00:00", 25, 9),
+                    ("2026-12-26T10:00:00+00:00", 40, 5)):
+                history.save_report(
+                    {"account": "acct", "scanned_at": scanned_at,
+                     "resources_scanned": 3, "security_score": score,
+                     "counts_by_severity": {"critical": 1, "high": 2},
+                     "estimated_monthly_saving": 10.0,
+                     "findings": [{"rule_id": "SEC001"}] * findings}, d)
+            with open(os.path.join(d, "broken.json"), "w") as fh:
+                fh.write("{not json")
+            result = scan_inventory(demo_inventory())
+            server = dashboard.make_server(result, port=0, history_dir=d)
+            thread = threading.Thread(target=server.serve_forever,
+                                      daemon=True)
+            thread.start()
+            try:
+                status, page = self._get(server, "/")
+                self.assertEqual(status, 200)
+                self.assertIn("Scan history trend", page)
+                self.assertIn("25 → 40", page)
+                status, body = self._get(server, "/api/history")
+                data = json.loads(body)
+                self.assertTrue(data["configured"])
+                self.assertEqual(len(data["scans"]), 2)
+                self.assertEqual(data["trend"]["score_change"], 15)
+                self.assertEqual(data["trend"]["findings_change"], -4)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_dashboard_without_history_dir(self):
+        result = scan_inventory(demo_inventory())
+        server = dashboard.make_server(result, port=0)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            _, page = self._get(server, "/")
+            self.assertNotIn("Scan history trend", page)
+            _, body = self._get(server, "/api/history")
+            data = json.loads(body)
+            self.assertFalse(data["configured"])
+            self.assertEqual(data["scans"], [])
+            self.assertEqual(data["trend"], {"scans": 0})
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_dashboard_missing_history_dir_is_empty_trend(self):
+        result = scan_inventory(demo_inventory())
+        server = dashboard.make_server(
+            result, port=0, history_dir="/nonexistent-dir-xyz")
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            _, page = self._get(server, "/")
+            self.assertIn("No saved scans", page)
+            _, body = self._get(server, "/api/history")
+            self.assertEqual(json.loads(body)["scans"], [])
+        finally:
+            server.shutdown()
+            server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

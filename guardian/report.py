@@ -70,7 +70,96 @@ def to_markdown(result: ScanResult) -> str:
     return "\n".join(lines)
 
 
-def to_html(result: ScanResult) -> str:
+def _num(value, default=0.0) -> float:
+    """Numeric value from a history row, or `default` if malformed.
+
+    History rows come from JSON files on disk, so a hand-edited or foreign
+    report must never crash the dashboard — bad numbers render as 0.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return default
+    return float(value)
+
+
+def _sparkline(values: list[float], color: str, ceiling: float) -> str:
+    """Inline SVG line chart (no external deps), oldest to newest.
+
+    `ceiling` fixes the top of the scale (100 for score, the series max
+    for findings/saving) so charts stay comparable between reloads.
+    A single scan renders as one dot; an empty series renders nothing.
+    """
+    if not values:
+        return ""
+    width, height, pad = 260, 64, 6
+    top = max(ceiling, max(values), 1.0)
+    if len(values) == 1:
+        xs = [width / 2]
+    else:
+        step = (width - 2 * pad) / (len(values) - 1)
+        xs = [pad + i * step for i in range(len(values))]
+    ys = [height - pad - (v / top) * (height - 2 * pad) for v in values]
+    points = " ".join(f"{x:.1f},{y:.1f}" for x, y in zip(xs, ys))
+    line = (f'<polyline points="{points}" fill="none" stroke="{color}" '
+            f'stroke-width="2"/>' if len(values) > 1 else "")
+    dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="3" '
+                   f'fill="{color}"/>' for x, y in zip(xs, ys))
+    return (f'<svg viewBox="0 0 {width} {height}" width="100%" '
+            f'height="{height}" role="img" '
+            f'aria-label="trend chart, {len(values)} scans">'
+            f"{line}{dots}</svg>")
+
+
+def history_trend_html(rows: list[dict]) -> str:
+    """Dashboard trend section from saved-scan history rows.
+
+    `rows` are `history.load_history()` summaries, oldest first. Shows
+    score / findings / estimated-saving charts plus a per-scan table.
+    Empty history explains how to create some instead of erroring.
+    """
+    head = ('<section class="trend"><h2>Scan history trend</h2>')
+    if not rows:
+        return (head + '<p class="muted">No saved scans in the history '
+                'directory yet. Save scans with '
+                '<code>python3 -m guardian scan --demo '
+                '--history-dir guardian-history</code>, then restart the '
+                'dashboard with <code>serve --history-dir '
+                'guardian-history</code> to see score, findings and '
+                'estimated-saving movement here.</p></section>')
+    scores = [_num(r.get("security_score")) for r in rows]
+    findings = [_num(r.get("findings")) for r in rows]
+    savings = [_num(r.get("estimated_monthly_saving")) for r in rows]
+    charts = "".join(
+        f'<div class="card trend-card"><div class="label">{label}</div>'
+        f'{_sparkline(values, color, ceiling)}'
+        f'<div class="muted">{values[0]:g} → {values[-1]:g}</div></div>'
+        for label, values, color, ceiling in (
+            ("security score / 100", scores, "#27ae60", 100.0),
+            ("findings", findings, "#e67e22", max(findings)),
+            ("est. saving / month", savings, "#2e86c1", max(savings))))
+    table_rows = ""
+    for r in rows:
+        when = r.get("scanned_at") or r.get("file") or "unknown"
+        table_rows += (
+            f'<tr><td>{html.escape(str(when))}</td>'
+            f'<td>{_num(r.get("security_score")):g}/100</td>'
+            f'<td>{_num(r.get("findings")):g}</td>'
+            f'<td>{_num(r.get("critical")):g} / '
+            f'{_num(r.get("high")):g}</td>'
+            f'<td>{_num(r.get("estimated_monthly_saving")):.2f}</td></tr>')
+    note = (f'<p class="muted">{len(rows)} saved scan(s), oldest first. '
+            'Savings are estimates, not billing figures. Demo history is '
+            'synthetic data.</p>')
+    if len(rows) == 1:
+        note += ('<p class="muted">One scan saved so far — save another '
+                 'to see movement over time.</p>')
+    return (head + note + f'<div class="grid">{charts}</div>'
+            '<table><thead><tr><th>Scanned at</th><th>Score</th>'
+            '<th>Findings</th><th>Critical / High</th>'
+            '<th>Est. saving/mo</th></tr></thead>'
+            f'<tbody>{table_rows}</tbody></table></section>')
+
+
+def to_html(result: ScanResult, history_rows: list[dict] | None = None) -> str:
     counts = result.counts_by_severity
     score = result.security_score
     score_color = "#27ae60" if score >= 80 else "#e67e22" if score >= 50 else "#c0392b"
@@ -118,6 +207,8 @@ def to_html(result: ScanResult) -> str:
  .badge{{color:#fff;padding:2px 9px;border-radius:999px;font-size:11px;
  font-weight:700;text-transform:uppercase}}
  .fix{{color:#7dd3fc}} code{{color:#fbbf24}}
+ .trend{{margin:26px 0}} .trend h2{{font-size:19px;margin:0 0 6px}}
+ .trend-card{{text-align:left}} .trend-card svg{{display:block;margin:8px 0}}
  footer{{margin-top:18px;color:#64748b;font-size:12px}}
 </style></head><body><div class="wrap">
 <h1>Cloud Cost &amp; Security Guardian</h1>
@@ -131,6 +222,7 @@ def to_html(result: ScanResult) -> str:
  {result.estimated_monthly_saving:.2f}</div>
  <div class="label">est. saving / month</div></div>
 </div>
+{history_trend_html(history_rows) if history_rows is not None else ""}
 <table><thead><tr><th>Severity</th><th>Rule</th><th>Finding</th>
 <th>Resource</th><th>Saving</th></tr></thead><tbody>{rows}</tbody></table>
 <footer>Savings are estimates from the inventory's monthly_cost fields, not
