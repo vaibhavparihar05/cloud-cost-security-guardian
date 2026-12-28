@@ -1,3 +1,6 @@
 # Optional: only needed for `python -m guardian scan --gcp --project PROJECT_ID`
 google-cloud-storage>=2.14
 google-cloud-compute>=1.14
+google-cloud-monitoring>=2.15
+# Cloud SQL / IAM / project-policy list calls use the discovery APIs
+google-api-python-client>=2.100

@@ -1731,6 +1731,281 @@ class AwsMapperTests(unittest.TestCase):
         self.assertEqual(len(inventory["notes"]), 3)
 
 
+class GcpHardeningTests(unittest.TestCase):
+    """v0.9.0: Cloud SQL / images / snapshots / service accounts / SSL
+    certs / Monitoring CPU mappers + collector degradation. All data
+    synthetic and GCP-shaped; no live GCP."""
+
+    NOW = None  # set in setUp
+
+    def setUp(self):
+        from datetime import datetime, timezone
+        self.now = datetime(2026, 12, 28, tzinfo=timezone.utc)
+
+    def test_cloud_sql_public_and_no_backups_fires(self):
+        from guardian.providers.gcp import sql_instance_to_resource
+        r = sql_instance_to_resource({
+            "name": "db-main", "region": "asia-south1",
+            "settings": {
+                "userLabels": {"env": "prod", "owner": "x"},
+                "ipConfiguration": {
+                    "ipv4Enabled": True,
+                    "authorizedNetworks": [{"value": "0.0.0.0/0"}]},
+                "backupConfiguration": {"enabled": False}}})
+        self.assertTrue(r["publicly_accessible"])
+        self.assertEqual(r["backup_retention_days"], 0)
+        self.assertTrue({"SEC006", "SEC013"} <= set(rule_ids(scan([r]))))
+
+    def test_cloud_sql_private_backups_enabled_is_clean(self):
+        from guardian.providers.gcp import sql_instance_to_resource
+        r = sql_instance_to_resource({
+            "name": "db-main", "region": "asia-south1",
+            "settings": {
+                "userLabels": {"env": "prod", "owner": "x"},
+                "ipConfiguration": {"ipv4Enabled": False},
+                "backupConfiguration": {
+                    "enabled": True,
+                    "backupRetentionSettings": {"retainedBackups": 7}}}})
+        self.assertFalse(r["publicly_accessible"])
+        # Retained-backup count is not days: unknown, never guessed.
+        self.assertNotIn("backup_retention_days", r)
+        self.assertEqual(scan([r]).findings, [])
+
+    def test_cloud_sql_unknown_fields_stay_silent(self):
+        from guardian.providers.gcp import sql_instance_to_resource
+        r = sql_instance_to_resource({"name": "db-x", "settings": {
+            "userLabels": {"env": "prod", "owner": "x"}}})
+        self.assertNotIn("publicly_accessible", r)
+        self.assertNotIn("backup_retention_days", r)
+        # Public IP with no authorized networks is not reachable.
+        r2 = sql_instance_to_resource({"name": "db-y", "settings": {
+            "userLabels": {"env": "prod", "owner": "x"},
+            "ipConfiguration": {"ipv4Enabled": True,
+                                "authorizedNetworks": []}}})
+        self.assertFalse(r2["publicly_accessible"])
+        self.assertEqual(scan([r, r2]).findings, [])
+
+    def test_public_image_and_snapshot_fire(self):
+        from guardian.providers.gcp import (image_to_resource,
+                                            snapshot_to_resource)
+        image = image_to_resource({
+            "id": 1, "name": "golden", "labels": {"env": "p", "owner": "x"},
+            "iam_bindings": [{"role": "roles/compute.imageUser",
+                              "members": ["allUsers"]}]})
+        self.assertIn("SEC015", rule_ids(scan([image])))
+        snap = snapshot_to_resource({
+            "id": 2, "name": "old-snap",
+            "creationTimestamp": "2026-06-01T00:00:00.000-07:00",
+            "labels": {"env": "p", "owner": "x"},
+            "iam_bindings": [{"role": "roles/compute.storageAdmin",
+                              "members": ["allAuthenticatedUsers"]}]},
+            now=self.now)
+        self.assertGreater(snap["age_days"], 90)
+        self.assertTrue({"SEC011", "COST005"} <= set(rule_ids(scan([snap]))))
+
+    def test_image_snapshot_unknown_iam_and_age_stay_silent(self):
+        from guardian.providers.gcp import (image_to_resource,
+                                            snapshot_to_resource)
+        image = image_to_resource({
+            "name": "golden", "labels": {"env": "p", "owner": "x"},
+            "iam_bindings": None})
+        snap = snapshot_to_resource({
+            "name": "snap", "labels": {"env": "p", "owner": "x"},
+            "iam_bindings": None}, now=self.now)
+        self.assertNotIn("public_access", image)
+        self.assertNotIn("public_access", snap)
+        self.assertNotIn("age_days", snap)
+        self.assertEqual(scan([image, snap]).findings, [])
+
+    def test_service_account_old_key_and_owner_role_fire(self):
+        from guardian.providers.gcp import service_account_to_resource
+        r = service_account_to_resource(
+            {"email": "app@demo.iam.gserviceaccount.com",
+             "displayName": "app"},
+            keys=[
+                {"keyType": "USER_MANAGED", "disabled": False,
+                 "validAfterTime": "2026-01-01T00:00:00Z"},
+                {"keyType": "SYSTEM_MANAGED",
+                 "validAfterTime": "2020-01-01T00:00:00Z"},
+                {"keyType": "USER_MANAGED", "disabled": True,
+                 "validAfterTime": "2020-01-01T00:00:00Z"}],
+            roles=["roles/owner"], now=self.now)
+        self.assertGreater(r["access_key_age_days"], 90)
+        self.assertTrue({"SEC008", "SEC009"} <= set(rule_ids(scan([r]))))
+        # No console/MFA concept for service accounts: SEC007 silent.
+        self.assertNotIn("SEC007", rule_ids(scan([r])))
+
+    def test_service_account_fresh_key_and_unknowns_clean(self):
+        from guardian.providers.gcp import service_account_to_resource
+        fresh = service_account_to_resource(
+            {"email": "app@demo.iam.gserviceaccount.com"},
+            keys=[{"keyType": "USER_MANAGED",
+                   "validAfterTime": "2026-12-20T00:00:00Z"}],
+            roles=["roles/storage.objectViewer"], now=self.now)
+        unknown = service_account_to_resource(
+            {"email": "other@demo.iam.gserviceaccount.com"},
+            keys=None, roles=None, now=self.now)
+        self.assertNotIn("access_key_age_days", unknown)
+        self.assertEqual(scan([fresh, unknown]).findings, [])
+
+    def test_ssl_certificate_expiry_fires(self):
+        from guardian.providers.gcp import ssl_certificate_to_resource
+        r = ssl_certificate_to_resource(
+            {"id": 3, "name": "web-cert",
+             "expireTime": "2027-01-10T00:00:00.000-08:00"})
+        self.assertEqual(r["expires_on"], "2027-01-10")
+        result = scan_inventory(
+            {"account": "t", "resources": [r]},
+            today=date(2026, 12, 28))
+        self.assertIn("SEC010", rule_ids(result))
+
+    def test_bucket_unknown_iam_and_disabled_firewall_silent(self):
+        from guardian.providers.gcp import (bucket_to_resource,
+                                            firewall_to_resource)
+        bucket = bucket_to_resource({
+            "name": "uploads", "labels": {"env": "p", "owner": "x"},
+            "iam_bindings": None, "versioning_enabled": None})
+        self.assertNotIn("public_access", bucket)
+        self.assertNotIn("versioning_enabled", bucket)
+        fw = firewall_to_resource({
+            "name": "allow-ssh", "direction": "INGRESS", "disabled": True,
+            "sourceRanges": ["0.0.0.0/0"],
+            "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}]})
+        self.assertEqual(fw["ingress_rules"], [])
+        self.assertEqual(scan([bucket, fw]).findings, [])
+
+    def test_monitoring_cpu_average_and_idle_rule(self):
+        from guardian.providers.gcp import (instance_to_resource,
+                                            monitoring_cpu_average)
+        # Metric samples are fractions: 0.02 == 2% CPU.
+        self.assertAlmostEqual(monitoring_cpu_average([0.01, 0.03]), 2.0)
+        self.assertIsNone(monitoring_cpu_average([]))
+        idle = instance_to_resource(
+            {"id": 7, "name": "vm-idle", "status": "RUNNING",
+             "labels": {"env": "p", "owner": "x"}},
+            avg_cpu_percent_14d=monitoring_cpu_average([0.02, 0.02]))
+        self.assertIn("COST001", rule_ids(scan([idle])))
+
+    def _fake_clients(self):
+        class FakeStorage:
+            def list_buckets(self):
+                return [{"name": "uploads", "location": "ASIA-SOUTH1",
+                         "versioning_enabled": True,
+                         "labels": {"env": "p", "owner": "x"},
+                         "iam_bindings": [
+                             {"role": "roles/storage.objectViewer",
+                              "members": ["allUsers"]}]}]
+
+        class FakeCompute:
+            def list_instances(self):
+                return [{"id": 7, "name": "vm-1", "status": "RUNNING",
+                         "zone": "zones/asia-south1-a",
+                         "labels": {"env": "p", "owner": "x"}}]
+
+            def list_firewalls(self):
+                return [{"name": "allow-ssh", "direction": "INGRESS",
+                         "sourceRanges": ["0.0.0.0/0"],
+                         "allowed": [{"IPProtocol": "tcp",
+                                      "ports": ["22"]}]}]
+
+            def list_disks(self):
+                return []
+
+            def list_addresses(self):
+                return []
+
+            def list_snapshots(self):
+                return []
+
+            def list_images(self):
+                return [{"id": 1, "name": "golden",
+                         "labels": {"env": "p", "owner": "x"},
+                         "iam_bindings": [
+                             {"role": "roles/compute.imageUser",
+                              "members": ["allUsers"]}]}]
+
+            def list_ssl_certificates(self):
+                return []
+
+        class FakeSql:
+            def list_instances(self):
+                return [{"name": "db-main", "region": "asia-south1",
+                         "settings": {
+                             "userLabels": {"env": "p", "owner": "x"},
+                             "ipConfiguration": {
+                                 "ipv4Enabled": True,
+                                 "authorizedNetworks": [
+                                     {"value": "0.0.0.0/0"}]},
+                             "backupConfiguration": {"enabled": False}}}]
+
+        class FakeIam:
+            def list_service_accounts(self):
+                return [{"email": "app@demo.iam.gserviceaccount.com",
+                         "name": "projects/demo/serviceAccounts/app"}]
+
+            def list_service_account_keys(self, account):
+                return [{"keyType": "USER_MANAGED",
+                         "validAfterTime": "2026-01-01T00:00:00Z"}]
+
+            def project_roles_by_service_account(self):
+                return {"app@demo.iam.gserviceaccount.com":
+                        ["roles/editor"]}
+
+        class FakeMonitoring:
+            def cpu_utilization_samples(self, instance_id, now):
+                return [0.01, 0.03]
+
+        return {"storage": FakeStorage(), "compute": FakeCompute(),
+                "sql": FakeSql(), "iam": FakeIam(),
+                "monitoring": FakeMonitoring()}
+
+    def test_collector_with_fake_clients_end_to_end(self):
+        from guardian.providers.gcp import collect_inventory
+        inventory = collect_inventory("demo-project",
+                                      clients=self._fake_clients(),
+                                      now=self.now)
+        self.assertEqual(inventory["account"], "gcp:demo-project")
+        self.assertEqual(inventory["notes"], [])
+        ids = set(rule_ids(scan(inventory["resources"])))
+        self.assertTrue(
+            {"SEC001", "SEC002", "SEC006", "SEC008", "SEC009",
+             "SEC013", "SEC015", "COST001"} <= ids)
+
+    def test_collector_degrades_per_service_without_crashing(self):
+        from guardian.providers.gcp import collect_inventory
+
+        class Denied:
+            def __getattr__(self, name):
+                def raise_denied(*args, **kwargs):
+                    raise Exception("403 PermissionDenied")
+                return raise_denied
+
+        clients = self._fake_clients()
+        clients["storage"] = Denied()
+        clients["sql"] = Denied()
+        clients["monitoring"] = Denied()
+        inventory = collect_inventory("demo-project", clients=clients,
+                                      now=self.now)
+        # Compute + IAM data survives; denied services become notes.
+        types = {r["type"] for r in inventory["resources"]}
+        self.assertIn("machine_image", types)
+        self.assertIn("iam_user", types)
+        self.assertNotIn("storage_bucket", types)
+        self.assertNotIn("database", types)
+        notes = " ".join(inventory["notes"])
+        self.assertIn("storage: skipped", notes)
+        self.assertIn("cloud sql: skipped", notes)
+        self.assertIn("cloud monitoring CPU: skipped", notes)
+
+    def test_collector_missing_clients_noted_not_crash(self):
+        from guardian.providers.gcp import collect_inventory
+        inventory = collect_inventory("demo-project", clients={})
+        self.assertEqual(inventory["resources"], [])
+        # One note per missing client (storage/compute/sql/iam);
+        # monitoring is optional and its absence is not a failure.
+        self.assertEqual(len(inventory["notes"]), 4)
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -4,6 +4,44 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.9.0] — 2026-12-28
+
+### Added
+- GCP provider hardening (beta, still unverified against a real
+  project), mirroring the v0.8.0 AWS work: the collector is refactored
+  into pure, unit-tested mappers plus injectable client adapters
+  (synthetic GCP-shaped responses, fake clients in tests — no live
+  GCP) and now also emits Compute snapshots (age from
+  `creationTimestamp`, public-access via IAM — SEC011/COST005) and
+  images (public-access via IAM — SEC015), SSL certificates (expiry —
+  SEC010), Cloud SQL instances as `database` (public IPv4 + open
+  authorized networks — SEC006; automated backups disabled — SEC013;
+  retained-backup count is not days, so enabled backups report no
+  retention number), and service accounts as `iam_user` (oldest
+  enabled user-managed key age — SEC009; project `roles/owner` /
+  `roles/editor` — SEC008, which now recognises those GCP roles;
+  no console/MFA or last-activity fields exist for service accounts,
+  so SEC007/SEC012 stay silent). Running instances get
+  `avg_cpu_percent_14d` from Cloud Monitoring CPU utilization,
+  enabling COST001 live. Disabled firewall rules are ignored, and
+  unknown fields are omitted, never guessed — a bucket/image/snapshot
+  whose IAM policy cannot be read now reports no public-access
+  verdict instead of a guessed "private". GKE is deliberately not
+  collected: no existing inventory type/rule maps to it cleanly.
+- Graceful per-service failure: storage/compute/Cloud SQL/IAM collect
+  independently; a permission failure or disabled API skips that
+  section, adds a note (printed to stderr by the CLI, like AWS), and
+  the scan continues with partial data instead of crashing.
+- `google-cloud-monitoring` and `google-api-python-client` added to
+  the optional GCP requirements (Cloud SQL/IAM/project-policy list
+  calls use the discovery APIs); each library is imported
+  independently, so a missing one skips only its sections.
+- 13 new unit tests (86 total). Demo unchanged: 15 synthetic
+  resources, 22 findings, score 11/100, ~181/month estimated waste;
+  20 rules; AWS/GCP providers still beta/unverified; verifying GCP
+  against a real sandbox project remains a roadmap item needing
+  explicit approval before any project/billing exposure.
+
 ## [0.8.0] — 2026-12-28
 
 ### Added

@@ -10,6 +10,7 @@ Examples:
     python -m guardian history guardian-history   # score/findings trend
     python -m guardian serve --demo --history-dir guardian-history
     python -m guardian scan --aws --region ap-south-1        # read-only, beta
+    python -m guardian scan --gcp --project my-project-id    # read-only, beta
     python -m guardian scan --terraform-plan plan.json       # terraform show -json
     python -m guardian scan --tfstate terraform.tfstate      # state file
 """
@@ -44,7 +45,10 @@ def _load_inventory(args) -> dict:
         if not args.project:
             raise SystemExit("--gcp needs --project PROJECT_ID.")
         from .providers.gcp import collect_inventory
-        return collect_inventory(project=args.project)
+        inventory = collect_inventory(project=args.project)
+        for note in inventory.get("notes", []):
+            print(f"note: {note}", file=sys.stderr)
+        return inventory
     if args.terraform_plan or args.tfstate:
         path = args.terraform_plan or args.tfstate
         try:

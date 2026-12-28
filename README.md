@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.8.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.9.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,7 +40,7 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.8.0)
+## What works today (v0.9.0)
 
 - **20 rules** across security (SEC001–SEC018), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
@@ -85,7 +85,7 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   data, so cost rules needing those fields stay silent. Synthetic
   example: `examples/sample_terraform_plan.json` (6 mapped resources,
   10 findings, score 26/100).
-- **73 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **86 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3 (public
   policy, encryption, versioning), EC2 security groups (IPv4+IPv6, port
@@ -104,10 +104,24 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   account with a read-only policy and sanity-check the inventory.
 - **GCP provider (beta)**: read-only collector for Cloud Storage buckets
   (public-access via IAM bindings), Compute instances, VPC firewall rules
-  (mapped to security groups, port ranges expanded), persistent disks and
-  reserved addresses. The mapping layer is unit-tested offline against
-  API-shaped synthetic objects; the live collector is **not yet verified
-  against a real GCP project**. Same sandbox-first advice.
+  (mapped to security groups, port ranges expanded; disabled rules
+  ignored), persistent disks, reserved addresses, **snapshots and images**
+  (public-access via IAM, so SEC011/SEC015 fire from a live scan), **SSL
+  certificates** (SEC010), **Cloud SQL** instances (public IPv4 + open
+  authorized networks → SEC006, backups disabled → SEC013) and **service
+  accounts** (user-managed key age → SEC009, `roles/owner`/`roles/editor`
+  → SEC008). Running instances get 14-day average CPU from Cloud
+  Monitoring, so the idle rule (COST001) works on live data. Each service
+  is collected independently: a permission failure or disabled API skips
+  that section with a printed note instead of crashing the scan, and
+  unknown fields are omitted, never guessed (e.g. a bucket whose IAM
+  policy cannot be read reports no public-access verdict at all). The
+  mapping layer and collector are unit-tested offline against synthetic
+  API-shaped objects and fake clients, but it is **not yet verified
+  against a real GCP project** — developed at zero cost. Same
+  sandbox-first advice. GKE clusters are not collected yet: no existing
+  inventory type/rule maps to them cleanly, so they are left out rather
+  than forced into a wrong shape.
 
 ## Rules catalogue
 
@@ -219,7 +233,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 73 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 86 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -240,6 +254,11 @@ python3 -m unittest discover -s tests -v   # 73 tests, no dependencies
 - [x] Terraform/IaC scanning mode — plan/state JSON, mapped AWS types (v0.7.0)
 - [x] AWS provider hardening — AMI/root-account emission, CloudWatch
       CPU, per-service failure notes, offline mapper tests (v0.8.0)
+- [x] GCP provider hardening — Cloud SQL, images/snapshots, service
+      accounts, SSL certificates, Cloud Monitoring CPU, per-service
+      failure notes, offline mapper tests (v0.9.0)
+- [ ] Verify the GCP provider against a real (sandbox) project
+      (needs Vaibhav's approval before any project/billing exposure)
 
 ## Honest limitations
 

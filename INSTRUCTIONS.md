@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 73 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 86 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -221,10 +221,38 @@ pip install -r requirements-gcp.txt
 python3 -m guardian scan --gcp --project my-project-id
 ```
 
-Status: mapping functions are unit-tested against synthetic API-shaped
-objects; the live collector is **not yet verified against a real GCP
-project**. Only list/get calls are used. Verify the collected inventory
-against the console before trusting findings, sandbox project first.
+Status: beta. Mapping functions and the collector are unit-tested
+offline against synthetic API-shaped objects and fake clients (no live
+GCP in tests); **not yet verified against a real GCP project**. Only
+list/get calls are used; nothing is created or modified.
+
+Collected: Cloud Storage buckets (public-access via IAM bindings,
+versioning), Compute instances, VPC firewall rules (mapped to security
+groups; port ranges expand to the sensitive ports inside them, disabled
+rules ignored), persistent disks, reserved addresses, snapshots
+(age + public-access via IAM, so COST005/SEC011 can fire), images
+(public-access via IAM, so SEC015 can fire), SSL certificates (expiry,
+so SEC010 can fire), Cloud SQL instances (public IPv4 with an open
+authorized network → SEC006; automated backups disabled → SEC013 —
+retained-backup count is not days, so enabled backups report no
+retention number rather than a guessed one) and service accounts
+(oldest enabled user-managed key age → SEC009; project
+`roles/owner`/`roles/editor` → SEC008; service accounts have no console
+sign-in/MFA or reported last activity, so SEC007/SEC012 stay silent).
+Running instances also get `avg_cpu_percent_14d` from Cloud Monitoring
+`instance/cpu/utilization` (a 0.0–1.0 fraction, scaled to percent),
+enabling COST001 on live data. GKE clusters are not collected yet — no
+existing inventory type/rule maps to them cleanly.
+
+Graceful degradation: storage/compute/Cloud SQL/IAM sections are
+collected independently. If a call fails (usually missing read
+permission or a disabled API), that section is skipped, a
+`note: ... skipped (...)` line is printed to stderr, and the rest of
+the scan still runs. Fields an API does not report — or a policy that
+cannot be read — are omitted, never guessed, so rules stay silent on
+unknowns instead of firing on invented data. Verify the collected
+inventory against the console before trusting findings, sandbox
+project first.
 
 ## Alerts
 
@@ -267,7 +295,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             73 unit tests (unittest; pytest-compatible)
+tests/             86 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

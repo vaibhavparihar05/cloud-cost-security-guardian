@@ -123,7 +123,8 @@ def iam_user_risks(r):
             "A human IAM user can sign in with only a password.",
             "Require MFA for console access, or move humans to SSO/federation."))
     policies = [str(p).lower() for p in (r.get("attached_policies") or [])]
-    if any("administratoraccess" in p or p == "admin" for p in policies):
+    if any("administratoraccess" in p or p == "admin"
+           or p in ("roles/owner", "roles/editor") for p in policies):
         findings.append(_f(
             "SEC008", "IAM user has full administrator policy",
             Severity.HIGH, Category.SECURITY, r,
