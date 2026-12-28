@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.6.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.7.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,7 +40,7 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.6.0)
+## What works today (v0.7.0)
 
 - **20 rules** across security (SEC001–SEC018), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
@@ -69,7 +69,23 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   (URL from `GUARDIAN_WEBHOOK_URL`, never from code).
 - **Inventory-file input**: scan any JSON inventory matching the documented
   schema (`examples/sample_inventory.json`), so the core is provider-neutral.
-- **55 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **Terraform/IaC scanning**: `scan --terraform-plan plan.json` (output of
+  `terraform show -json plan.tfplan`) and `scan --tfstate terraform.tfstate`
+  map Terraform resources into the same inventory, so risks are found
+  before deploy and `--fail-on critical` works as a pre-apply CI gate.
+  Mapped AWS types: S3 buckets (public ACL/policy, versioning, encryption
+  config), security groups and standalone ingress rules (port ranges
+  expanded to the sensitive ports inside them), EC2 instances, RDS
+  instances (public, unencrypted, no backups), EBS volumes/snapshots,
+  Elastic IPs, IAM users, load balancers, AMIs and ACM certificates.
+  Honest limits: this is **not** an HCL parser (`.tf` files are not read),
+  unmapped types/providers are skipped, companion resources such as
+  `aws_s3_bucket_acl` are not merged into their parent, unknown-until-apply
+  values stay unknown, and Terraform JSON carries no cost/utilisation
+  data, so cost rules needing those fields stay silent. Synthetic
+  example: `examples/sample_terraform_plan.json` (6 mapped resources,
+  10 findings, score 26/100).
+- **64 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
   groups/instances/volumes/IPs and IAM users. It is implemented against
@@ -125,6 +141,7 @@ flowchart LR
     A[Demo inventory<br/>synthetic] --> D[Scanner]
     B[Inventory JSON file<br/>any provider] --> D
     C[AWS / GCP providers<br/>read-only, beta] --> D
+    T[Terraform plan / state JSON<br/>mapped AWS types] --> D
     D --> E[20 rules<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
@@ -143,6 +160,12 @@ touching the rules.
 ```bash
 # Scan your own inventory file
 python3 -m guardian scan --inventory examples/sample_inventory.json
+
+# Terraform/IaC: find the risk before it is deployed (pre-apply CI gate)
+terraform show -json plan.tfplan > plan.json
+python3 -m guardian scan --terraform-plan plan.json --fail-on critical
+python3 -m guardian scan --tfstate terraform.tfstate
+python3 -m guardian scan --terraform-plan examples/sample_terraform_plan.json  # synthetic
 
 # Reports
 python3 -m guardian scan --demo --format json
@@ -186,7 +209,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 55 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 64 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -202,7 +225,7 @@ python3 -m unittest discover -s tests -v   # 55 tests, no dependencies
       MFA/access-key/recent-use risks (v0.5.0)
 - [x] Scheduled scans with saved report history (v0.4.0)
 - [x] Cost/score trend history in the dashboard (v0.6.0)
-- [ ] Terraform/IaC scanning mode (find the risk before it is deployed)
+- [x] Terraform/IaC scanning mode — plan/state JSON, mapped AWS types (v0.7.0)
 
 ## Honest limitations
 
@@ -210,6 +233,10 @@ python3 -m unittest discover -s tests -v   # 55 tests, no dependencies
 - The AWS and GCP providers are beta and unverified against real
   cloud accounts/projects; their mapping layers are unit-tested offline.
 - Savings are estimates from inventory fields, not provider billing data.
+- Terraform mode reads plan/state JSON only (no HCL parsing), maps the
+  listed AWS types/fields only, does not merge companion resources, and
+  has no cost data — a clean Terraform scan is not proof the deployed
+  account is clean.
 - The dashboard is a local viewing tool (binds to 127.0.0.1); do not
   expose it to the internet as-is.
 - This is a learning/portfolio project, not a replacement for a

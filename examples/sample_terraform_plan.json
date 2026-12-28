@@ -1,0 +1,151 @@
+{
+  "comment": "SYNTHETIC example shaped like `terraform show -json plan.tfplan` output. Invented resources; no real account. Scan it with: python3 -m guardian scan --terraform-plan examples/sample_terraform_plan.json",
+  "format_version": "1.2",
+  "planned_values": {
+    "root_module": {
+      "child_modules": [
+        {
+          "address": "module.assets",
+          "resources": [
+            {
+              "address": "module.assets.aws_s3_bucket.private_assets",
+              "mode": "managed",
+              "name": "private_assets",
+              "type": "aws_s3_bucket",
+              "values": {
+                "acl": "private",
+                "bucket": "example-private-assets",
+                "server_side_encryption_configuration": [
+                  {
+                    "rule": [
+                      {
+                        "apply_server_side_encryption_by_default": [
+                          {
+                            "sse_algorithm": "AES256"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "tags": {
+                  "Environment": "prod",
+                  "Owner": "frontend"
+                },
+                "versioning": [
+                  {
+                    "enabled": true
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "resources": [
+        {
+          "address": "aws_s3_bucket.customer_uploads",
+          "mode": "managed",
+          "name": "customer_uploads",
+          "type": "aws_s3_bucket",
+          "values": {
+            "acl": "public-read",
+            "bucket": "example-customer-uploads",
+            "tags": {
+              "Environment": "prod",
+              "Owner": "backend"
+            },
+            "versioning": [
+              {
+                "enabled": false
+              }
+            ]
+          }
+        },
+        {
+          "address": "aws_security_group.web",
+          "mode": "managed",
+          "name": "web",
+          "type": "aws_security_group",
+          "values": {
+            "ingress": [
+              {
+                "cidr_blocks": [
+                  "0.0.0.0/0"
+                ],
+                "from_port": 443,
+                "ipv6_cidr_blocks": [],
+                "protocol": "tcp",
+                "to_port": 443
+              },
+              {
+                "cidr_blocks": [
+                  "0.0.0.0/0"
+                ],
+                "from_port": 22,
+                "ipv6_cidr_blocks": [],
+                "protocol": "tcp",
+                "to_port": 22
+              }
+            ],
+            "name": "web-sg",
+            "tags": {
+              "Environment": "prod",
+              "Owner": "backend"
+            }
+          }
+        },
+        {
+          "address": "aws_db_instance.main",
+          "mode": "managed",
+          "name": "main",
+          "type": "aws_db_instance",
+          "values": {
+            "backup_retention_period": 0,
+            "identifier": "example-main-db",
+            "publicly_accessible": true,
+            "storage_encrypted": false,
+            "tags": {
+              "Environment": "prod",
+              "Owner": "backend"
+            }
+          }
+        },
+        {
+          "address": "aws_ebs_volume.orphan",
+          "mode": "managed",
+          "name": "orphan",
+          "type": "aws_ebs_volume",
+          "values": {
+            "attachment": [],
+            "availability_zone": "ap-south-1a",
+            "encrypted": false,
+            "tags": {
+              "Environment": "dev"
+            }
+          }
+        },
+        {
+          "address": "aws_instance.web",
+          "mode": "managed",
+          "name": "web",
+          "type": "aws_instance",
+          "values": {
+            "instance_type": "t3.micro",
+            "tags": {}
+          }
+        },
+        {
+          "address": "aws_sqs_queue.jobs",
+          "mode": "managed",
+          "name": "jobs",
+          "type": "aws_sqs_queue",
+          "values": {
+            "name": "example-jobs"
+          }
+        }
+      ]
+    }
+  },
+  "terraform_version": "1.9.0"
+}

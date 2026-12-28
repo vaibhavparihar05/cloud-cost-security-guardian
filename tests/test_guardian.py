@@ -14,7 +14,7 @@ import unittest
 import urllib.request
 from datetime import date, timedelta
 
-from guardian import alerts, dashboard, history, report
+from guardian import alerts, dashboard, history, report, terraform
 from guardian.cli import main as cli_main
 from guardian.models import Severity
 from guardian.providers.mock import demo_inventory
@@ -594,6 +594,163 @@ class DashboardTrendTests(unittest.TestCase):
         finally:
             server.shutdown()
             server.server_close()
+
+
+class TerraformTests(unittest.TestCase):
+    def _plan(self, resources, child=None):
+        module = {"resources": resources}
+        if child:
+            module["child_modules"] = [{"address": "module.x",
+                                        "resources": child}]
+        return {"planned_values": {"root_module": module}}
+
+    def test_plan_public_bucket_and_open_ssh(self):
+        plan = self._plan([
+            {"address": "aws_s3_bucket.uploads", "type": "aws_s3_bucket",
+             "name": "uploads",
+             "values": {"acl": "public-read",
+                        "versioning": [{"enabled": False}],
+                        "tags": {"Environment": "prod", "Owner": "be"}}},
+            {"address": "aws_security_group.web",
+             "type": "aws_security_group", "name": "web",
+             "values": {"ingress": [
+                 {"from_port": 22, "to_port": 22, "protocol": "tcp",
+                  "cidr_blocks": ["0.0.0.0/0"]},
+                 {"from_port": 443, "to_port": 443, "protocol": "tcp",
+                  "cidr_blocks": ["0.0.0.0/0"]}]}},
+        ])
+        result = scan_inventory(terraform.inventory_from_plan(plan))
+        ids = rule_ids(result)
+        self.assertIn("SEC001", ids)   # public bucket
+        self.assertIn("SEC014", ids)   # versioning disabled
+        self.assertIn("SEC002", ids)   # SSH open to the world
+        self.assertNotIn("SEC004", ids)  # 443 open is fine
+        self.assertNotIn("GOV001", ids)  # Environment/Owner tags mapped
+
+    def test_wide_open_range_expands_to_sensitive_ports(self):
+        mapped = terraform.map_resource(
+            "aws_security_group", "aws_security_group.all", "all",
+            {"ingress": [{"from_port": 0, "to_port": 0, "protocol": "-1",
+                          "cidr_blocks": ["0.0.0.0/0"]}]})
+        ports = {r["port"] for r in mapped["ingress_rules"]}
+        self.assertTrue({22, 3389, 3306, 5432} <= ports)
+
+    def test_public_bucket_policy_and_private_bucket(self):
+        policy = json.dumps({"Statement": [{
+            "Effect": "Allow", "Principal": "*",
+            "Action": "s3:GetObject", "Resource": "arn:aws:s3:::b/*"}]})
+        public = terraform.map_resource(
+            "aws_s3_bucket", "aws_s3_bucket.b", "b",
+            {"acl": "private", "policy": policy})
+        self.assertTrue(public["public_access"])
+        private = terraform.map_resource(
+            "aws_s3_bucket", "aws_s3_bucket.c", "c",
+            {"acl": "private", "versioning": [{"enabled": True}],
+             "server_side_encryption_configuration": [{"rule": []}],
+             "tags": {"env": "prod", "owner": "be"}})
+        self.assertFalse(private["public_access"])
+        self.assertTrue(private["encrypted"])
+        result = scan([private])
+        self.assertEqual(result.findings, [])
+
+    def test_database_and_volume_mapping_unknowns_stay_silent(self):
+        db = terraform.map_resource(
+            "aws_db_instance", "aws_db_instance.main", "main",
+            {"publicly_accessible": True, "storage_encrypted": False,
+             "backup_retention_period": 0,
+             "tags": {"env": "prod", "owner": "be"}})
+        ids = rule_ids(scan([db]))
+        self.assertTrue({"SEC005", "SEC006", "SEC013"} <= set(ids))
+        # No attachment field at all: unknown, not a false COST003.
+        vol = terraform.map_resource(
+            "aws_ebs_volume", "aws_ebs_volume.v", "v",
+            {"encrypted": True, "tags": {"env": "prod", "owner": "be"}})
+        self.assertNotIn("COST003", rule_ids(scan([vol])))
+        # Explicitly empty attachment list: genuinely unattached.
+        orphan = terraform.map_resource(
+            "aws_ebs_volume", "aws_ebs_volume.o", "o",
+            {"encrypted": True, "attachment": [],
+             "tags": {"env": "prod", "owner": "be"}})
+        self.assertIn("COST003", rule_ids(scan([orphan])))
+
+    def test_unknown_types_data_and_child_modules(self):
+        plan = self._plan(
+            [{"address": "aws_sqs_queue.jobs", "type": "aws_sqs_queue",
+              "name": "jobs", "values": {}},
+             {"address": "data.aws_ami.ubuntu", "mode": "data",
+              "type": "aws_ami", "name": "ubuntu",
+              "values": {"public": True}},
+             "not-a-dict"],
+            child=[{"address": "module.x.aws_instance.web",
+                    "type": "aws_instance", "name": "web",
+                    "values": {"tags": {"env": "prod", "owner": "be"}}}])
+        inv = terraform.inventory_from_plan(plan)
+        self.assertEqual([r["type"] for r in inv["resources"]],
+                         ["compute_instance"])
+
+    def test_resource_changes_fallback_skips_deletes(self):
+        plan = {"resource_changes": [
+            {"address": "aws_s3_bucket.b", "type": "aws_s3_bucket",
+             "name": "b", "change": {"actions": ["create"],
+                                     "after": {"acl": "public-read"}}},
+            {"address": "aws_s3_bucket.old", "type": "aws_s3_bucket",
+             "name": "old", "change": {"actions": ["delete"],
+                                       "after": None}},
+        ]}
+        inv = terraform.inventory_from_plan(plan)
+        self.assertEqual(len(inv["resources"]), 1)
+        self.assertTrue(inv["resources"][0]["public_access"])
+
+    def test_tfstate_mapping_with_module_and_index(self):
+        state = {"resources": [
+            {"module": "module.app", "type": "aws_security_group",
+             "name": "web", "instances": [{"index_key": 0, "attributes": {
+                 "ingress": [{"from_port": 3389, "to_port": 3389,
+                              "protocol": "tcp",
+                              "cidr_blocks": ["0.0.0.0/0"]}]}}]},
+            {"type": "aws_sqs_queue", "name": "jobs",
+             "instances": [{"attributes": {}}]},
+        ]}
+        inv = terraform.inventory_from_state(state)
+        self.assertEqual(len(inv["resources"]), 1)
+        self.assertEqual(inv["resources"][0]["id"],
+                         "module.app.aws_security_group.web[0]")
+        self.assertIn("SEC002", rule_ids(scan_inventory(inv)))
+
+    def test_malformed_input_raises_clear_error(self):
+        for bad in (None, [], "x", {"nope": 1}):
+            with self.assertRaises(ValueError):
+                terraform.inventory_from_plan(bad)
+            with self.assertRaises(ValueError):
+                terraform.inventory_from_state(bad)
+
+    def test_cli_terraform_plan_scan_and_gate(self):
+        plan = self._plan([
+            {"address": "aws_s3_bucket.uploads", "type": "aws_s3_bucket",
+             "name": "uploads", "values": {"acl": "public-read-write"}}])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "plan.json")
+            with open(path, "w", encoding="utf-8") as fh:
+                json.dump(plan, fh)
+            out = io.StringIO()
+            import contextlib
+            with contextlib.redirect_stdout(out):
+                code = cli_main(["scan", "--terraform-plan", path,
+                                 "--format", "json",
+                                 "--fail-on", "critical"])
+            self.assertEqual(code, 1)
+            report_data = json.loads(out.getvalue())
+            self.assertIn("terraform plan", report_data["account"])
+            self.assertIn("SEC001",
+                          [f["rule_id"] for f in report_data["findings"]])
+            bad = os.path.join(tmp, "bad.json")
+            with open(bad, "w", encoding="utf-8") as fh:
+                fh.write("{not json")
+            with self.assertRaises(SystemExit):
+                cli_main(["scan", "--tfstate", bad])
+            with self.assertRaises(SystemExit):
+                cli_main(["scan", "--terraform-plan",
+                          os.path.join(tmp, "missing.json")])
 
 
 if __name__ == "__main__":

@@ -10,15 +10,18 @@ Examples:
     python -m guardian history guardian-history   # score/findings trend
     python -m guardian serve --demo --history-dir guardian-history
     python -m guardian scan --aws --region ap-south-1        # read-only, beta
+    python -m guardian scan --terraform-plan plan.json       # terraform show -json
+    python -m guardian scan --tfstate terraform.tfstate      # state file
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
-from . import alerts, dashboard, history, report
+from . import alerts, dashboard, history, report, terraform
 from .diff import diff_reports, diff_to_json, diff_to_text
 from .models import Severity
 from .providers.mock import demo_inventory
@@ -39,13 +42,30 @@ def _load_inventory(args) -> dict:
             raise SystemExit("--gcp needs --project PROJECT_ID.")
         from .providers.gcp import collect_inventory
         return collect_inventory(project=args.project)
+    if args.terraform_plan or args.tfstate:
+        path = args.terraform_plan or args.tfstate
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except OSError as exc:
+            raise SystemExit(f"Cannot read {path}: {exc.strerror or exc}")
+        except ValueError as exc:
+            raise SystemExit(f"{path} is not valid JSON: {exc}")
+        source = os.path.basename(path)
+        try:
+            return (terraform.inventory_from_plan(data, source)
+                    if args.terraform_plan
+                    else terraform.inventory_from_state(data, source))
+        except ValueError as exc:
+            raise SystemExit(f"{path}: {exc}")
     if args.inventory:
         with open(args.inventory, encoding="utf-8") as fh:
             data = json.load(fh)
         if isinstance(data, list):  # bare list of resources is accepted
             data = {"account": args.inventory, "resources": data}
         return data
-    raise SystemExit("Choose an input: --demo, --inventory FILE, --aws, or --gcp.")
+    raise SystemExit("Choose an input: --demo, --inventory FILE, "
+                     "--terraform-plan FILE, --tfstate FILE, --aws, or --gcp.")
 
 
 def _add_input_args(parser):
@@ -60,6 +80,13 @@ def _add_input_args(parser):
     group.add_argument("--gcp", action="store_true",
                        help="collect a read-only inventory from GCP (beta, "
                             "needs google-cloud libs + ADC credentials)")
+    group.add_argument("--terraform-plan", metavar="FILE",
+                       help="scan Terraform plan JSON (output of "
+                            "`terraform show -json plan.tfplan`); mapped "
+                            "AWS resource types only, no HCL parsing")
+    group.add_argument("--tfstate", metavar="FILE",
+                       help="scan a Terraform .tfstate JSON file; mapped "
+                            "AWS resource types only")
     parser.add_argument("--region", default="ap-south-1",
                         help="AWS region for --aws (default ap-south-1)")
     parser.add_argument("--project", metavar="PROJECT_ID",

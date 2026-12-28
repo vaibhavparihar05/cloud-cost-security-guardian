@@ -4,6 +4,36 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.7.0] — 2026-12-28
+
+### Added
+- Terraform/IaC scanning mode (roadmap item): `guardian scan
+  --terraform-plan FILE` parses `terraform show -json` plan output
+  (`planned_values`, recursing into child modules, `data` resources
+  skipped; `resource_changes[].change.after` fallback) and
+  `guardian scan --tfstate FILE` parses `.tfstate` JSON, mapping AWS
+  resources into the existing inventory so all 20 rules and the
+  `--fail-on` CI gate work pre-apply. Mapped: S3 buckets (public ACL
+  or wildcard-principal policy, versioning, encryption config),
+  security groups + standalone ingress rules (wide ranges expand to
+  the sensitive ports inside them), EC2 instances, RDS instances
+  (public/unencrypted/no backups), EBS volumes/snapshots, Elastic IPs,
+  IAM users, load balancers, AMIs, ACM certificates.
+  `Environment`/`Owner` tags normalise to `env`/`owner`; resource IDs
+  are Terraform addresses. Honest limits, documented in README and
+  INSTRUCTIONS: no HCL parsing, unmapped types/providers skipped,
+  companion resources (e.g. `aws_s3_bucket_acl`) not merged, unknown
+  fields stay silent instead of guessing, and no cost/utilisation
+  data exists in Terraform JSON so those cost rules stay silent.
+  Malformed/missing/non-Terraform JSON exits with a clear error.
+- Synthetic example `examples/sample_terraform_plan.json` (6 mapped
+  resources, 10 findings, score 26/100; unmapped queue skipped).
+- 9 new unit tests for plan/state mapping, range expansion, public
+  policy detection, unknown-field silence, malformed input and CLI
+  wiring (64 total). Demo unchanged: 15 synthetic resources, 22
+  findings, score 11/100, ~181/month estimated waste; 20 rules;
+  AWS/GCP providers still beta/unverified.
+
 ## [0.6.0] — 2026-12-28
 
 ### Added

@@ -17,6 +17,7 @@ python3 -m guardian scan --demo --format html -o report.html
 python3 -m guardian serve --demo                # http://127.0.0.1:8765
 python3 -m guardian serve --demo --history-dir guardian-history  # + trend
 python3 -m guardian scan --inventory examples/sample_inventory.json
+python3 -m guardian scan --terraform-plan examples/sample_terraform_plan.json  # synthetic
 ```
 
 Exit codes: `0` success; `1` when `--fail-on <severity>` is set and a
@@ -25,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 55 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 64 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -123,6 +124,57 @@ findings appeared or were resolved between two dates. The default
 `guardian-history/` directory is git-ignored; history is your data, not
 something to commit by accident.
 
+## Terraform / IaC mode
+
+```bash
+terraform plan -out plan.tfplan
+terraform show -json plan.tfplan > plan.json
+python3 -m guardian scan --terraform-plan plan.json --fail-on critical
+python3 -m guardian scan --tfstate terraform.tfstate
+```
+
+Plan mode reads `planned_values.root_module.resources` (recursing into
+child modules, skipping `data` resources), falling back to
+`resource_changes[].change.after` when `planned_values` is absent.
+State mode reads `resources[].instances[].attributes` from a `.tfstate`
+file. Both map into the inventory schema above; resource IDs are the
+Terraform addresses (e.g. `aws_s3_bucket.customer_uploads`), and
+`Environment`/`Owner` tags are normalised to `env`/`owner`.
+
+Mapped types: `aws_s3_bucket` (public ACL or wildcard-principal policy,
+versioning, encryption configuration), `aws_security_group`,
+`aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`
+(ingress only; a wide range such as protocol `-1` expands to the
+sensitive ports inside it), `aws_instance`, `aws_db_instance`
+(`publicly_accessible`, `storage_encrypted`, `backup_retention_period`),
+`aws_ebs_volume`, `aws_ebs_snapshot`, `aws_eip`, `aws_iam_user`,
+`aws_lb`/`aws_alb`, `aws_ami`, `aws_acm_certificate`.
+
+Coverage limits — read before trusting a clean scan:
+
+- **No HCL parsing.** `.tf` files are not read; export JSON first.
+- Unmapped resource types and other providers are skipped safely.
+- Companion resources (`aws_s3_bucket_acl`,
+  `aws_s3_bucket_versioning`, `aws_volume_attachment`, ...) are **not**
+  merged into their parent, so a risk set only through a companion can
+  be missed. Unknown fields stay unknown and rules stay silent rather
+  than guessing (e.g. a volume with no `attachment` field is not
+  reported unattached; an explicitly empty list is).
+- Plan values that are unknown until apply are absent, so some
+  findings only appear when scanning state after apply.
+- Terraform JSON has no cost or utilisation data, so cost rules that
+  need `monthly_cost`/CPU stay silent; estimated saving reads 0.
+- Malformed JSON, a missing file, or JSON that is not plan/state
+  output exits with a clear error message, never a traceback or a
+  silently empty scan.
+
+Try it on the synthetic example (6 mapped resources, 10 findings,
+score 26/100; the `aws_sqs_queue` is skipped as unmapped):
+
+```bash
+python3 -m guardian scan --terraform-plan examples/sample_terraform_plan.json
+```
+
 ## AWS mode (beta, read-only)
 
 ```bash
@@ -187,13 +239,14 @@ guardian/
   report.py        text / JSON / Markdown / HTML renderers + trend charts
   dashboard.py     local dashboard server (stdlib only, /api/history)
   alerts.py        alert log + webhook
+  terraform.py     Terraform plan/state JSON -> inventory (mapped AWS types)
   cli.py           argparse CLI (scan / serve / diff / history)
   providers/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             55 unit tests (unittest; pytest-compatible)
-examples/          sample inventory + generated sample report
+tests/             64 unit tests (unittest; pytest-compatible)
+examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```
 
