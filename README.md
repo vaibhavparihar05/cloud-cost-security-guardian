@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.7.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.8.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,7 +40,7 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.7.0)
+## What works today (v0.8.0)
 
 - **20 rules** across security (SEC001–SEC018), cost (COST001–COST007) and
   governance (GOV001) — each a small pure function, unit-tested offline.
@@ -85,13 +85,23 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   data, so cost rules needing those fields stay silent. Synthetic
   example: `examples/sample_terraform_plan.json` (6 mapped resources,
   10 findings, score 26/100).
-- **64 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **73 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
-- **AWS provider (beta)**: read-only boto3 collector for S3, EC2 security
-  groups/instances/volumes/IPs and IAM users. It is implemented against
-  the boto3 API but **not yet verified against a real AWS account** — it is
-  developed and tested with synthetic data at zero cost. Run it first on a
-  sandbox account with a read-only policy and sanity-check the inventory.
+- **AWS provider (beta)**: read-only boto3 collector for S3 (public
+  policy, encryption, versioning), EC2 security groups (IPv4+IPv6, port
+  ranges expanded), instances, volumes, IPs, **AMIs** and IAM users,
+  plus the **root account** (MFA/access keys from the account summary,
+  last-used from the credential report) — so SEC015–SEC018 fire from a
+  live scan, not just inventory files. Running instances get 14-day
+  average CPU from CloudWatch, so the idle rule (COST001) works on live
+  data; memory is not a standard EC2 metric, so COST002 stays silent.
+  Each service is collected independently: a permission failure skips
+  that section with a printed note instead of crashing the scan, and
+  unknown fields are omitted, never guessed. The mapping layer and
+  collector are unit-tested offline against synthetic boto3-shaped
+  responses and fake clients, but it is **not yet verified against a
+  real AWS account** — developed at zero cost. Run it first on a sandbox
+  account with a read-only policy and sanity-check the inventory.
 - **GCP provider (beta)**: read-only collector for Cloud Storage buckets
   (public-access via IAM bindings), Compute instances, VPC firewall rules
   (mapped to security groups, port ranges expanded), persistent disks and
@@ -209,14 +219,16 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 64 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 73 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
 ## Roadmap
 
-- [ ] Verify the AWS provider against a real (sandbox) account; add
-      CloudWatch CPU/memory so idle/oversized rules work on live data
+- [ ] Verify the AWS provider against a real (sandbox) account
+      (needs Vaibhav's approval before any account/billing exposure);
+      CloudWatch CPU for the idle rule landed in v0.8.0, memory needs
+      the CloudWatch agent so COST002 stays inventory-only for now
 - [x] GCP provider (read-only, beta) emitting the same inventory shape (v0.3.0)
 - [x] More rules: public snapshots, unused IAM users, load balancers
       with no healthy targets, DB backups, bucket versioning (v0.2.0)
@@ -226,6 +238,8 @@ python3 -m unittest discover -s tests -v   # 64 tests, no dependencies
 - [x] Scheduled scans with saved report history (v0.4.0)
 - [x] Cost/score trend history in the dashboard (v0.6.0)
 - [x] Terraform/IaC scanning mode — plan/state JSON, mapped AWS types (v0.7.0)
+- [x] AWS provider hardening — AMI/root-account emission, CloudWatch
+      CPU, per-service failure notes, offline mapper tests (v0.8.0)
 
 ## Honest limitations
 

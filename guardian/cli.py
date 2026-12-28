@@ -36,7 +36,10 @@ def _load_inventory(args) -> dict:
         return demo_inventory()
     if args.aws:
         from .providers.aws import collect_inventory
-        return collect_inventory(region=args.region)
+        inventory = collect_inventory(region=args.region)
+        for note in inventory.get("notes", []):
+            print(f"note: {note}", file=sys.stderr)
+        return inventory
     if args.gcp:
         if not args.project:
             raise SystemExit("--gcp needs --project PROJECT_ID.")

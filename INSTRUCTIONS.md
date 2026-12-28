@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 64 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 73 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -184,10 +184,32 @@ pip install -r requirements-aws.txt
 python3 -m guardian scan --aws --region ap-south-1
 ```
 
-Status: implemented against boto3, **not yet verified against a real
-account**. Only list/describe/get calls are used; nothing is created or
-modified. Verify the collected inventory against your console before
-trusting findings, and do not run it against production first.
+Status: beta. Mapping functions and the collector are unit-tested
+offline against synthetic boto3-shaped responses and fake clients
+(no live AWS in tests); **not yet verified against a real account**.
+Only list/describe/get calls are used, plus IAM credential-report
+generation (report only); nothing is created or modified.
+
+Collected: S3 buckets (public policy status, default encryption,
+versioning), EC2 security groups (IPv4+IPv6; wide port ranges expand
+to the sensitive ports inside them), instances, volumes, Elastic IPs,
+owned AMIs (`machine_image`, so SEC015/SEC005 can fire), IAM users
+(console access via login profile, MFA, attached policies) and the
+root account (`root_account`: MFA/access keys from
+`get_account_summary`, last-used from the credential report, so
+SEC016–SEC018 can fire). Running instances also get
+`avg_cpu_percent_14d` from CloudWatch `CPUUtilization` (daily
+averages), enabling COST001 on live data; EC2 has no standard memory
+metric, so `avg_memory_percent_14d` is never set and COST002 stays
+silent on live scans.
+
+Graceful degradation: S3/EC2/IAM are collected independently. If a
+call fails (usually missing read permission), that section is skipped,
+a `note: ... skipped (...)` line is printed to stderr, and the rest
+of the scan still runs. Fields an API does not report are omitted —
+never guessed — so rules stay silent on unknowns instead of firing on
+invented data. Verify the collected inventory against your console
+before trusting findings, and do not run it against production first.
 
 ## GCP mode (beta, read-only)
 
@@ -243,9 +265,9 @@ guardian/
   cli.py           argparse CLI (scan / serve / diff / history)
   providers/
     mock.py        synthetic demo inventory
-    aws.py         boto3 read-only collector (beta)
+    aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             64 unit tests (unittest; pytest-compatible)
+tests/             73 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

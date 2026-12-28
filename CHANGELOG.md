@@ -4,6 +4,35 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.8.0] — 2026-12-28
+
+### Added
+- AWS provider hardening (beta, still unverified against a real
+  account): the boto3 collector is refactored into pure, unit-tested
+  mappers (synthetic boto3-shaped responses, fake clients in tests —
+  no live AWS) and now emits `machine_image` for owned AMIs
+  (`describe_images Owners=["self"]`, public flag + block-device
+  encryption) and `root_account` (MFA/access keys from
+  `get_account_summary`, last-used parsed from the IAM credential
+  report), so SEC015–SEC018 fire from live scans. Running instances
+  get `avg_cpu_percent_14d` from CloudWatch `CPUUtilization`, enabling
+  COST001 live; memory is not a standard EC2 metric, so
+  `avg_memory_percent_14d` is never set and COST002 stays silent.
+  Security groups now include IPv6 ranges and expand wide port
+  ranges to the sensitive ports inside them; S3 versioning and IAM
+  console access (login profile) are collected; unknown fields are
+  omitted, never guessed.
+- Graceful per-service failure: S3/EC2/IAM collect independently; a
+  permission failure skips that section, adds a note (printed to
+  stderr by the CLI), and the scan continues with partial data
+  instead of crashing. No root resource is invented when IAM is
+  denied.
+- 9 new unit tests (73 total). Demo unchanged: 15 synthetic
+  resources, 22 findings, score 11/100, ~181/month estimated waste;
+  20 rules; AWS/GCP providers still beta/unverified; verifying AWS
+  against a real sandbox account remains a roadmap item needing
+  explicit approval before any account/billing exposure.
+
 ## [0.7.0] — 2026-12-28
 
 ### Added
