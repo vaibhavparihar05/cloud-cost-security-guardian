@@ -4,6 +4,23 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.5.0] — 2026-12-27
+
+### Added
+- Machine-image and root-account rules: SEC015 public machine image
+  (AMI, critical), SEC016 root account without MFA (critical), SEC017
+  root account with active access keys (critical), SEC018 root account
+  used within 30 days (high). SEC005 (unencrypted at rest) now also
+  covers `machine_image` resources. New inventory types `machine_image`
+  and `root_account` are documented in INSTRUCTIONS.md; unknown root
+  fields stay silent rather than guessing. The AWS/GCP beta collectors
+  do not emit these types yet — they arrive via inventory files for now.
+- Sample inventory/report extended with a public unencrypted image and
+  an at-risk root account (17 synthetic resources, 27 findings, score
+  11/100, ~181/month estimated waste); the `--demo` inventory is
+  unchanged (15 resources, 22 findings).
+- 6 new unit tests for the image/root rules (48 total).
+
 ## [0.4.0] — 2026-12-26
 
 ### Added

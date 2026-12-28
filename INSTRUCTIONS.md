@@ -24,7 +24,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 42 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 48 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -60,6 +60,8 @@ Supported `type` values and the fields rules read:
 | `snapshot` | `age_days`, `public_access`, `monthly_cost` |
 | `load_balancer` | `healthy_targets`, `monthly_cost` |
 | `tls_certificate` | `expires_on` (ISO date) |
+| `machine_image` | `public_access`, `encrypted` (AMI / cloud image) |
+| `root_account` | `mfa_enabled`, `access_keys_active` (bool or count), `last_used_days_ago` |
 
 Every resource may carry `name`, `region`, `monthly_cost` and
 `tags: {env, owner}`. Unknown/missing fields are ignored; a malformed
@@ -160,7 +162,7 @@ findings). No credentials are sent. Alerting failures never fail the scan.
 ```
 guardian/
   models.py        Finding, ScanResult, severity/category, scoring
-  rules.py         18 detection rules (pure functions)
+  rules.py         20 detection rules (pure functions)
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
   history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
@@ -172,7 +174,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             42 unit tests (unittest; pytest-compatible)
+tests/             48 unit tests (unittest; pytest-compatible)
 examples/          sample inventory + generated sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

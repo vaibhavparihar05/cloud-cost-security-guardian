@@ -12,7 +12,8 @@ Inventory resource shape (all fields optional unless a rule needs them):
     }
 
 Supported types: storage_bucket, security_group, compute_instance,
-block_volume, database, iam_user, elastic_ip, snapshot, tls_certificate, load_balancer.
+block_volume, database, iam_user, elastic_ip, snapshot, tls_certificate,
+load_balancer, machine_image (AMI / cloud image), root_account.
 """
 
 from __future__ import annotations
@@ -87,7 +88,8 @@ def open_security_group(r):
 
 
 def unencrypted_storage(r):
-    if r.get("type") not in ("block_volume", "database", "storage_bucket"):
+    if r.get("type") not in ("block_volume", "database", "storage_bucket",
+                             "machine_image"):
         return None
     if r.get("encrypted") is False:
         return _f("SEC005", "Storage is not encrypted at rest",
@@ -254,7 +256,8 @@ def stopped_instance_with_volume(r):
 # --- Governance rules -----------------------------------------------------
 
 def untagged_resource(r):
-    if r.get("type") in ("iam_user", "tls_certificate", "security_group"):
+    if r.get("type") in ("iam_user", "tls_certificate", "security_group",
+                         "root_account"):
         return None
     tags = r.get("tags") or {}
     missing = [k for k in ("env", "owner") if not tags.get(k)]
@@ -337,6 +340,60 @@ def idle_load_balancer(r):
     return None
 
 
+def public_machine_image(r):
+    if r.get("type") != "machine_image":
+        return None
+    if r.get("public_access"):
+        return _f("SEC015", "Machine image is publicly accessible",
+                  Severity.CRITICAL, Category.SECURITY, r,
+                  "Anyone can launch/copy this image (AMI); baked-in "
+                  "credentials, keys and application data go with it.",
+                  "Make the image private, share it only with named "
+                  "accounts/projects, and rebuild it without embedded "
+                  "secrets if it was ever public.")
+    return None
+
+
+def root_account_risks(r):
+    """Root/superuser account hygiene (one resource per account).
+
+    Fields: mfa_enabled (bool), access_keys_active (bool or count),
+    last_used_days_ago (number, or None if never/unknown).
+    """
+    if r.get("type") != "root_account":
+        return None
+    findings = []
+    if r.get("mfa_enabled") is False:
+        findings.append(_f(
+            "SEC016", "Root account has no MFA",
+            Severity.CRITICAL, Category.SECURITY, r,
+            "The root/superuser account can sign in with only a password "
+            "and cannot be restricted by IAM policies.",
+            "Enable MFA on the root account, store the credentials "
+            "offline, and use named IAM/SSO users for daily work."))
+    keys = r.get("access_keys_active")
+    if keys is True or (isinstance(keys, (int, float))
+                        and not isinstance(keys, bool) and keys > 0):
+        findings.append(_f(
+            "SEC017", "Root account has active access keys",
+            Severity.CRITICAL, Category.SECURITY, r,
+            "Long-lived root access keys exist; a leak gives unrestricted "
+            "account control with no policy boundary.",
+            "Delete the root access keys and use short-lived role "
+            "credentials for automation instead."))
+    last_used = r.get("last_used_days_ago")
+    if isinstance(last_used, (int, float)) \
+            and not isinstance(last_used, bool) and last_used <= 30:
+        findings.append(_f(
+            "SEC018", "Root account used recently",
+            Severity.HIGH, Category.SECURITY, r,
+            f"Root account was used {last_used:g} day(s) ago; routine "
+            "root use hides who did what and bypasses least privilege.",
+            "Confirm the use was intentional, alert on future root "
+            "sign-ins, and move the work to a named admin role."))
+    return findings or None
+
+
 ALL_RULES = [
     public_storage_bucket,
     open_security_group,
@@ -356,4 +413,6 @@ ALL_RULES = [
     database_without_backups,
     bucket_without_versioning,
     idle_load_balancer,
+    public_machine_image,
+    root_account_risks,
 ]

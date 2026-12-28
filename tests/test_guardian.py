@@ -22,8 +22,9 @@ from guardian.diff import diff_reports
 from guardian.rules import (bucket_without_versioning, database_without_backups,
                             expiring_certificate, iam_user_risks, idle_load_balancer,
                             idle_instance, open_security_group,
-                            oversized_instance, public_snapshot, public_storage_bucket,
-                            unused_iam_user,
+                            oversized_instance, public_machine_image,
+                            public_snapshot, public_storage_bucket,
+                            root_account_risks, unused_iam_user,
                             unattached_volume, untagged_resource)
 from guardian.scanner import scan_inventory
 
@@ -257,6 +258,54 @@ class NewRuleTests(unittest.TestCase):
                          ("COST007", 18.0))
         self.assertIsNone(idle_load_balancer(
             {"id": "lb1", "type": "load_balancer", "healthy_targets": 2}))
+
+
+class ImageAndRootRuleTests(unittest.TestCase):
+    def test_public_machine_image_is_critical(self):
+        f = public_machine_image({"id": "ami-1", "type": "machine_image",
+                                  "public_access": True})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("SEC015", Severity.CRITICAL))
+
+    def test_private_encrypted_image_is_clean(self):
+        result = scan([{"id": "ami-1", "type": "machine_image",
+                        "public_access": False, "encrypted": True,
+                        "tags": {"env": "prod", "owner": "x"}}])
+        self.assertEqual(result.findings, [])
+
+    def test_unencrypted_machine_image_fires_sec005(self):
+        result = scan([{"id": "ami-1", "type": "machine_image",
+                        "public_access": False, "encrypted": False,
+                        "tags": {"env": "prod", "owner": "x"}}])
+        self.assertEqual(rule_ids(result), ["SEC005"])
+
+    def test_root_account_all_three_risks(self):
+        findings = root_account_risks({
+            "id": "root", "type": "root_account", "mfa_enabled": False,
+            "access_keys_active": 1, "last_used_days_ago": 3})
+        self.assertEqual([f.rule_id for f in findings],
+                         ["SEC016", "SEC017", "SEC018"])
+        self.assertEqual(findings[0].severity, Severity.CRITICAL)
+        self.assertEqual(findings[2].severity, Severity.HIGH)
+
+    def test_healthy_root_account_is_clean(self):
+        self.assertIsNone(root_account_risks({
+            "id": "root", "type": "root_account", "mfa_enabled": True,
+            "access_keys_active": 0, "last_used_days_ago": 200}))
+        # Unknown fields stay silent; the scan never invents root findings.
+        self.assertIsNone(root_account_risks(
+            {"id": "root", "type": "root_account"}))
+
+    def test_root_recent_use_boundary_and_bool_keys(self):
+        at_30 = root_account_risks({"id": "root", "type": "root_account",
+                                    "last_used_days_ago": 30})
+        self.assertEqual([f.rule_id for f in at_30], ["SEC018"])
+        self.assertIsNone(root_account_risks(
+            {"id": "root", "type": "root_account",
+             "last_used_days_ago": 31}))
+        bool_keys = root_account_risks({"id": "root", "type": "root_account",
+                                        "access_keys_active": True})
+        self.assertEqual([f.rule_id for f in bool_keys], ["SEC017"])
 
 
 class DiffTests(unittest.TestCase):

@@ -1,10 +1,10 @@
 # Cloud Cost & Security Guardian — scan report
 
 - **Account:** sample-inventory (synthetic example)
-- **Scanned:** 2026-12-25T13:20:22+00:00
-- **Resources scanned:** 15
+- **Scanned:** 2026-12-27T12:30:19+00:00
+- **Resources scanned:** 17
 - **Security score:** 11/100
-- **Findings:** 22 (critical 4, high 5, medium 7, low 6)
+- **Findings:** 27 (critical 7, high 7, medium 7, low 6)
 - **Estimated saving:** 181.00/month (2172.00/year) — estimate based on the inventory's monthly_cost fields, not a billing guarantee.
 
 | Severity | Rule | Finding | Resource | Est. saving/mo |
@@ -13,11 +13,16 @@
 | critical | SEC002 | SSH open to the internet | `sg-web` | — |
 | critical | SEC006 | Database is publicly accessible | `db-main` | — |
 | critical | SEC011 | Snapshot is publicly accessible | `snap-public-copy` | — |
+| critical | SEC015 | Machine image is publicly accessible | `ami-legacy-public` | — |
+| critical | SEC016 | Root account has no MFA | `root-account` | — |
+| critical | SEC017 | Root account has active access keys | `root-account` | — |
 | high | SEC003 | MySQL open to the internet | `sg-web` | — |
+| high | SEC005 | Storage is not encrypted at rest | `ami-legacy-public` | — |
 | high | SEC005 | Storage is not encrypted at rest | `vol-orphan-1` | — |
 | high | SEC007 | IAM user has console access without MFA | `user-deploy-bot` | — |
 | high | SEC008 | IAM user has full administrator policy | `user-deploy-bot` | — |
 | high | SEC013 | Database has no automated backups | `db-main` | — |
+| high | SEC018 | Root account used recently | `root-account` | — |
 | medium | COST001 | Idle compute instance | `i-old-test-box` | 74.00 |
 | medium | COST007 | Load balancer with no healthy targets | `lb-old-marketing` | 18.00 |
 | medium | COST003 | Unattached block volume | `vol-orphan-1` | 9.60 |
@@ -54,10 +59,30 @@
 - **Why it matters:** Snapshot can be copied by anyone; it may contain full disk/database contents including secrets and user data.
 - **Fix:** Make the snapshot private immediately and audit who may have copied it while it was public.
 
+### [CRITICAL] SEC015 — Machine image is publicly accessible
+- **Resource:** `ami-legacy-public` (machine_image)
+- **Why it matters:** Anyone can launch/copy this image (AMI); baked-in credentials, keys and application data go with it.
+- **Fix:** Make the image private, share it only with named accounts/projects, and rebuild it without embedded secrets if it was ever public.
+
+### [CRITICAL] SEC016 — Root account has no MFA
+- **Resource:** `root-account` (root_account)
+- **Why it matters:** The root/superuser account can sign in with only a password and cannot be restricted by IAM policies.
+- **Fix:** Enable MFA on the root account, store the credentials offline, and use named IAM/SSO users for daily work.
+
+### [CRITICAL] SEC017 — Root account has active access keys
+- **Resource:** `root-account` (root_account)
+- **Why it matters:** Long-lived root access keys exist; a leak gives unrestricted account control with no policy boundary.
+- **Fix:** Delete the root access keys and use short-lived role credentials for automation instead.
+
 ### [HIGH] SEC003 — MySQL open to the internet
 - **Resource:** `sg-web` (security_group)
 - **Why it matters:** Port 3306 (MySQL) accepts traffic from 0.0.0.0/0. Databases and caches should never be reachable from the public internet.
 - **Fix:** Move the service to a private subnet and allow only the application security group as the source.
+
+### [HIGH] SEC005 — Storage is not encrypted at rest
+- **Resource:** `ami-legacy-public` (machine_image)
+- **Why it matters:** machine_image has encryption at rest disabled.
+- **Fix:** Enable provider-managed or KMS encryption; for existing volumes, snapshot, copy with encryption, and swap.
 
 ### [HIGH] SEC005 — Storage is not encrypted at rest
 - **Resource:** `vol-orphan-1` (block_volume)
@@ -78,6 +103,11 @@
 - **Resource:** `db-main` (database)
 - **Why it matters:** Automated backup retention is 0 days; a bad deploy, deletion or corruption would be unrecoverable.
 - **Fix:** Enable automated backups with at least 7 days retention (more for production) and test a restore.
+
+### [HIGH] SEC018 — Root account used recently
+- **Resource:** `root-account` (root_account)
+- **Why it matters:** Root account was used 3 day(s) ago; routine root use hides who did what and bypasses least privilege.
+- **Fix:** Confirm the use was intentional, alert on future root sign-ins, and move the work to a named admin role.
 
 ### [MEDIUM] COST001 — Idle compute instance
 - **Resource:** `i-old-test-box` (compute_instance)
@@ -101,7 +131,7 @@
 
 ### [MEDIUM] SEC010 — TLS certificate expires within 30 days
 - **Resource:** `cert-main-site` (tls_certificate)
-- **Why it matters:** Certificate expires in 12 day(s) (2027-01-06).
+- **Why it matters:** Certificate expires in 10 day(s) (2027-01-06).
 - **Fix:** Renew now and automate renewal so expiry is not manual.
 
 ### [MEDIUM] SEC012 — IAM user inactive for over 90 days

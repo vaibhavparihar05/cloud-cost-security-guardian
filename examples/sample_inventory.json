@@ -192,6 +192,27 @@
         "env": "dev",
         "owner": "backend"
       }
+    },
+    {
+      "id": "ami-legacy-public",
+      "type": "machine_image",
+      "name": "legacy-app-image",
+      "region": "ap-south-1",
+      "public_access": true,
+      "encrypted": false,
+      "monthly_cost": 1.2,
+      "tags": {
+        "env": "dev",
+        "owner": "backend"
+      }
+    },
+    {
+      "id": "root-account",
+      "type": "root_account",
+      "name": "root",
+      "mfa_enabled": false,
+      "access_keys_active": 1,
+      "last_used_days_ago": 3
     }
   ]
 }
