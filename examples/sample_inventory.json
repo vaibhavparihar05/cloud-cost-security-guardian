@@ -13,7 +13,8 @@
       "tags": {
         "env": "prod",
         "owner": "backend"
-      }
+      },
+      "access_logging_enabled": false
     },
     {
       "id": "bucket-app-assets",
@@ -63,7 +64,8 @@
       "tags": {
         "env": "prod",
         "owner": "backend"
-      }
+      },
+      "has_public_ip": true
     },
     {
       "id": "i-old-test-box",
@@ -114,7 +116,8 @@
       "tags": {
         "env": "prod",
         "owner": "backend"
-      }
+      },
+      "deletion_protection_enabled": false
     },
     {
       "id": "user-deploy-bot",

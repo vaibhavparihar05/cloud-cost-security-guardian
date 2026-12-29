@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 86 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 94 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -52,11 +52,11 @@ Supported `type` values and the fields rules read:
 
 | type | fields |
 |---|---|
-| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled` |
+| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled`, `access_logging_enabled` |
 | `security_group` | `ingress_rules: [{port, cidr}]` |
-| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost` |
+| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost`, `has_public_ip` / `public_ip_address` |
 | `block_volume` | `attached_to`, `encrypted`, `monthly_cost` |
-| `database` | `publicly_accessible`, `encrypted`, `backup_retention_days`, `monthly_cost` |
+| `database` | `publicly_accessible`, `encrypted`, `backup_retention_days`, `deletion_protection_enabled`, `monthly_cost` |
 | `iam_user` | `console_access`, `mfa_enabled`, `attached_policies`, `access_key_age_days`, `last_activity_days_ago` |
 | `elastic_ip` | `associated_with`, `monthly_cost` |
 | `snapshot` | `age_days`, `public_access`, `monthly_cost` |
@@ -142,11 +142,14 @@ Terraform addresses (e.g. `aws_s3_bucket.customer_uploads`), and
 `Environment`/`Owner` tags are normalised to `env`/`owner`.
 
 Mapped types: `aws_s3_bucket` (public ACL or wildcard-principal policy,
-versioning, encryption configuration), `aws_security_group`,
+versioning, encryption and access-logging configuration),
+`aws_security_group`,
 `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`
 (ingress only; a wide range such as protocol `-1` expands to the
-sensitive ports inside it), `aws_instance`, `aws_db_instance`
-(`publicly_accessible`, `storage_encrypted`, `backup_retention_period`),
+sensitive ports inside it), `aws_instance`
+(`associate_public_ip_address` / `public_ip` → SEC019),
+`aws_db_instance` (`publicly_accessible`, `storage_encrypted`,
+`backup_retention_period`, `deletion_protection` → SEC020),
 `aws_ebs_volume`, `aws_ebs_snapshot`, `aws_eip`, `aws_iam_user`,
 `aws_lb`/`aws_alb`, `aws_ami`, `aws_acm_certificate`.
 
@@ -191,8 +194,10 @@ Only list/describe/get calls are used, plus IAM credential-report
 generation (report only); nothing is created or modified.
 
 Collected: S3 buckets (public policy status, default encryption,
-versioning), EC2 security groups (IPv4+IPv6; wide port ranges expand
-to the sensitive ports inside them), instances, volumes, Elastic IPs,
+versioning, access logging via `get_bucket_logging` → SEC021), EC2
+security groups (IPv4+IPv6; wide port ranges expand to the sensitive
+ports inside them), instances (incl. `has_public_ip` → SEC019),
+volumes, Elastic IPs,
 owned AMIs (`machine_image`, so SEC015/SEC005 can fire), IAM users
 (console access via login profile, MFA, attached policies) and the
 root account (`root_account`: MFA/access keys from
@@ -235,11 +240,14 @@ rules ignored), persistent disks, reserved addresses, snapshots
 so SEC010 can fire), Cloud SQL instances (public IPv4 with an open
 authorized network → SEC006; automated backups disabled → SEC013 —
 retained-backup count is not days, so enabled backups report no
-retention number rather than a guessed one) and service accounts
+retention number rather than a guessed one; deletion protection →
+SEC020) and service accounts
 (oldest enabled user-managed key age → SEC009; project
 `roles/owner`/`roles/editor` → SEC008; service accounts have no console
 sign-in/MFA or reported last activity, so SEC007/SEC012 stay silent).
-Running instances also get `avg_cpu_percent_14d` from Cloud Monitoring
+Instances report `has_public_ip` from their network interfaces
+(SEC019; omitted when interfaces are not reported). Running
+instances also get `avg_cpu_percent_14d` from Cloud Monitoring
 `instance/cpu/utilization` (a 0.0–1.0 fraction, scaled to percent),
 enabling COST001 on live data. GKE clusters are not collected yet — no
 existing inventory type/rule maps to them cleanly.
@@ -282,7 +290,7 @@ findings). No credentials are sent. Alerting failures never fail the scan.
 ```
 guardian/
   models.py        Finding, ScanResult, severity/category, scoring
-  rules.py         20 detection rules (pure functions)
+  rules.py         29 checks in 23 rule functions (pure)
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
   history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
@@ -295,7 +303,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             86 unit tests (unittest; pytest-compatible)
+tests/             94 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

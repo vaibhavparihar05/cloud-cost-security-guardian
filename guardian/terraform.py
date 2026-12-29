@@ -111,6 +111,12 @@ def _map_s3_bucket(address, name, v):
         r["versioning_enabled"] = versioning[0]["enabled"]
     elif isinstance(v.get("versioning_enabled"), bool):
         r["versioning_enabled"] = v["versioning_enabled"]
+    logging_block = v.get("logging")
+    if isinstance(logging_block, list):
+        # Explicit block list in the values: empty means no logging
+        # configured inline (companion aws_s3_bucket_logging resources
+        # are not merged — documented limit).
+        r["access_logging_enabled"] = bool(logging_block)
     encryption = v.get("server_side_encryption_configuration")
     if encryption:  # present and non-empty: encryption is configured
         r["encrypted"] = True
@@ -191,6 +197,10 @@ def _map_instance(address, name, v):
     state = v.get("instance_state")
     if state:
         r["state"] = state
+    if isinstance(v.get("associate_public_ip_address"), bool):
+        r["has_public_ip"] = v["associate_public_ip_address"]
+    elif isinstance(v.get("public_ip"), str) and v["public_ip"]:
+        r["has_public_ip"] = True
     return r
 
 
@@ -203,6 +213,8 @@ def _map_db_instance(address, name, v):
     retention = v.get("backup_retention_period")
     if isinstance(retention, (int, float)) and not isinstance(retention, bool):
         r["backup_retention_days"] = retention
+    if isinstance(v.get("deletion_protection"), bool):
+        r["deletion_protection_enabled"] = v["deletion_protection"]
     return r
 
 

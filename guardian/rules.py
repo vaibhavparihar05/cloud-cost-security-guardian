@@ -395,6 +395,71 @@ def root_account_risks(r):
     return findings or None
 
 
+def instance_with_public_ip(r):
+    """SEC019: compute instance reachable at a public IP address.
+
+    Fields: has_public_ip (bool) or public_ip_address (string). A public
+    IP is sometimes intentional (bastion, public web tier), so this is
+    medium, not critical — but every directly reachable instance is
+    scanned and must be patched like an internet-facing server. Unknown
+    (field absent) stays silent.
+    """
+    if r.get("type") != "compute_instance":
+        return None
+    public_ip = r.get("public_ip_address")
+    if r.get("has_public_ip") is True or \
+            (isinstance(public_ip, str) and public_ip.strip()):
+        return _f("SEC019", "Compute instance has a public IP address",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  "Instance is directly reachable from the internet at a "
+                  "public IP; any open port or unpatched service on it is "
+                  "exposed without a load balancer or NAT in between.",
+                  "Confirm the exposure is intentional. Prefer private "
+                  "subnets behind a load balancer/NAT, and restrict "
+                  "security groups to the ports that must be public.")
+    return None
+
+
+def database_without_deletion_protection(r):
+    """SEC020: database deletion protection explicitly disabled.
+
+    Field: deletion_protection_enabled (bool). Unknown stays silent —
+    some engines/providers do not report it.
+    """
+    if r.get("type") != "database":
+        return None
+    if r.get("deletion_protection_enabled") is False:
+        return _f("SEC020", "Database deletion protection is disabled",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  "The database can be deleted by a single API call or "
+                  "console click; one mistaken script or compromised "
+                  "credential can destroy it (backups may still save you, "
+                  "but recovery takes time).",
+                  "Enable deletion protection on production databases and "
+                  "require a deliberate two-step change to remove it.")
+    return None
+
+
+def bucket_without_access_logging(r):
+    """SEC021: storage bucket access logging explicitly disabled.
+
+    Field: access_logging_enabled (bool). Without access logs there is
+    no record of who read or wrote objects, which makes incident
+    response and leak investigation guesswork. Unknown stays silent.
+    """
+    if r.get("type") != "storage_bucket":
+        return None
+    if r.get("access_logging_enabled") is False:
+        return _f("SEC021", "Storage bucket access logging is disabled",
+                  Severity.LOW, Category.SECURITY, r,
+                  "No access log is recorded for this bucket, so reads "
+                  "and writes cannot be audited after an incident.",
+                  "Enable server access logging to a separate log bucket "
+                  "with a lifecycle rule, or the provider's audit-log "
+                  "equivalent.")
+    return None
+
+
 ALL_RULES = [
     public_storage_bucket,
     open_security_group,
@@ -416,4 +481,7 @@ ALL_RULES = [
     idle_load_balancer,
     public_machine_image,
     root_account_risks,
+    instance_with_public_ip,
+    database_without_deletion_protection,
+    bucket_without_access_logging,
 ]

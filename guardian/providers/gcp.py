@@ -110,6 +110,15 @@ def instance_to_resource(instance: dict, avg_cpu_percent_14d=None) -> dict:
     if avg_cpu_percent_14d is not None:
         resource["avg_cpu_percent_14d"] = round(
             float(avg_cpu_percent_14d), 2)
+    # Public IP (SEC019): only judged when networkInterfaces are
+    # actually reported; absent interfaces stay unknown.
+    interfaces = instance.get("networkInterfaces")
+    if isinstance(interfaces, list):
+        resource["has_public_ip"] = any(
+            isinstance(iface, dict) and any(
+                isinstance(cfg, dict) and cfg.get("natIP")
+                for cfg in iface.get("accessConfigs") or [])
+            for iface in interfaces)
     return resource
 
 
@@ -272,6 +281,9 @@ def sql_instance_to_resource(instance: dict) -> dict:
     backup = settings.get("backupConfiguration")
     if isinstance(backup, dict) and backup.get("enabled") is False:
         resource["backup_retention_days"] = 0
+    if isinstance(settings.get("deletionProtectionEnabled"), bool):
+        resource["deletion_protection_enabled"] = \
+            settings["deletionProtectionEnabled"]
     return resource
 
 
@@ -493,9 +505,17 @@ class _ComputeAdapter:
         client = self._v1.InstancesClient()
         for _zone, scoped in client.aggregated_list(project=self._project):
             for inst in scoped.instances or []:
+                interfaces = []
+                for iface in getattr(inst, "network_interfaces", None) \
+                        or []:
+                    configs = [{"natIP": getattr(cfg, "nat_i_p", "")}
+                               for cfg in getattr(
+                                   iface, "access_configs", None) or []]
+                    interfaces.append({"accessConfigs": configs})
                 instances.append({
                     "id": inst.id, "name": inst.name,
                     "status": inst.status, "zone": inst.zone,
+                    "networkInterfaces": interfaces,
                     "labels": dict(inst.labels or {})})
         return instances
 

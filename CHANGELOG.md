@@ -4,6 +4,39 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.10.0] — 2026-12-29
+
+### Added
+- Three new security checks (29 checks total, SEC001–SEC021 /
+  COST001–COST007 / GOV001): SEC019 compute instance has a public IP
+  address (medium — sometimes intentional, always worth confirming),
+  SEC020 database deletion protection disabled (medium), SEC021
+  storage bucket access logging disabled (low). Each fires only on an
+  explicitly reported field (`has_public_ip`/`public_ip_address`,
+  `deletion_protection_enabled`, `access_logging_enabled`); unknown
+  stays silent, as with every other rule.
+- Wiring so the new checks fire from real inputs, not just inventory
+  files: AWS instances report `has_public_ip` from `PublicIpAddress`
+  and S3 buckets report access logging via `get_bucket_logging`
+  (per-bucket failure becomes a note, scan continues); GCP instances
+  report `has_public_ip` from network-interface access configs
+  (omitted when interfaces are not reported) and Cloud SQL reports
+  `deletionProtectionEnabled`; Terraform mapping reads
+  `associate_public_ip_address`/`public_ip`, `deletion_protection`
+  and the S3 `logging` block. AWS/GCP providers remain beta and
+  unverified against real accounts/projects.
+- Sample inventory extended so all three new checks fire there
+  (17 synthetic resources, 30 findings, score 7/100, ~181/month
+  estimated waste) and `examples/sample_report.md` regenerated.
+  The `--demo` inventory is unchanged (15 resources, 22 findings,
+  score 11/100).
+
+### Fixed
+- `tests/test_guardian.py` contained an exact duplicate of its first
+  ~790 lines (the second copy shadowed the first, so those tests ran
+  once, not twice). Duplicate removed; test count unchanged by the
+  removal itself, then 8 new tests added (94 total).
+
 ## [0.9.0] — 2026-12-28
 
 ### Added

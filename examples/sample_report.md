@@ -1,10 +1,10 @@
 # Cloud Cost & Security Guardian — scan report
 
 - **Account:** sample-inventory (synthetic example)
-- **Scanned:** 2026-12-27T12:30:19+00:00
+- **Scanned:** 2026-12-29T12:29:21+00:00
 - **Resources scanned:** 17
-- **Security score:** 11/100
-- **Findings:** 27 (critical 7, high 7, medium 7, low 6)
+- **Security score:** 7/100
+- **Findings:** 30 (critical 7, high 7, medium 9, low 7)
 - **Estimated saving:** 181.00/month (2172.00/year) — estimate based on the inventory's monthly_cost fields, not a billing guarantee.
 
 | Severity | Rule | Finding | Resource | Est. saving/mo |
@@ -30,12 +30,15 @@
 | medium | SEC010 | TLS certificate expires within 30 days | `cert-main-site` | — |
 | medium | SEC012 | IAM user inactive for over 90 days | `user-deploy-bot` | — |
 | medium | SEC014 | Storage bucket versioning is disabled | `bucket-customer-uploads` | — |
+| medium | SEC019 | Compute instance has a public IP address | `i-web-1` | — |
+| medium | SEC020 | Database deletion protection is disabled | `db-main` | — |
 | low | COST002 | Oversized compute instance | `i-api-oversized` | 60.00 |
 | low | COST006 | Instance stopped for over 30 days | `i-stopped-legacy` | 11.00 |
 | low | COST005 | Snapshot older than 90 days | `snap-ancient` | 4.80 |
 | low | COST004 | Unused reserved public IP | `eip-unused` | 3.60 |
 | low | GOV001 | Resource missing cost/governance tags | `i-old-test-box` | — |
 | low | GOV001 | Resource missing cost/governance tags | `vol-orphan-1` | — |
+| low | SEC021 | Storage bucket access logging is disabled | `bucket-customer-uploads` | — |
 
 ## Details
 
@@ -131,7 +134,7 @@
 
 ### [MEDIUM] SEC010 — TLS certificate expires within 30 days
 - **Resource:** `cert-main-site` (tls_certificate)
-- **Why it matters:** Certificate expires in 10 day(s) (2027-01-06).
+- **Why it matters:** Certificate expires in 8 day(s) (2027-01-06).
 - **Fix:** Renew now and automate renewal so expiry is not manual.
 
 ### [MEDIUM] SEC012 — IAM user inactive for over 90 days
@@ -143,6 +146,16 @@
 - **Resource:** `bucket-customer-uploads` (storage_bucket)
 - **Why it matters:** Overwrites and deletes are permanent without versioning; ransomware or a bad script can destroy the only copy.
 - **Fix:** Enable versioning plus a lifecycle rule to expire old versions, so protection does not become unbounded cost.
+
+### [MEDIUM] SEC019 — Compute instance has a public IP address
+- **Resource:** `i-web-1` (compute_instance)
+- **Why it matters:** Instance is directly reachable from the internet at a public IP; any open port or unpatched service on it is exposed without a load balancer or NAT in between.
+- **Fix:** Confirm the exposure is intentional. Prefer private subnets behind a load balancer/NAT, and restrict security groups to the ports that must be public.
+
+### [MEDIUM] SEC020 — Database deletion protection is disabled
+- **Resource:** `db-main` (database)
+- **Why it matters:** The database can be deleted by a single API call or console click; one mistaken script or compromised credential can destroy it (backups may still save you, but recovery takes time).
+- **Fix:** Enable deletion protection on production databases and require a deliberate two-step change to remove it.
 
 ### [LOW] COST002 — Oversized compute instance
 - **Resource:** `i-api-oversized` (compute_instance)
@@ -173,3 +186,8 @@
 - **Resource:** `vol-orphan-1` (block_volume)
 - **Why it matters:** Missing tag(s): owner. Untagged resources cannot be attributed in cost reports.
 - **Fix:** Tag with at least env and owner (and project) so spend and responsibility are traceable.
+
+### [LOW] SEC021 — Storage bucket access logging is disabled
+- **Resource:** `bucket-customer-uploads` (storage_bucket)
+- **Why it matters:** No access log is recorded for this bucket, so reads and writes cannot be audited after an incident.
+- **Fix:** Enable server access logging to a separate log bucket with a lifecycle rule, or the provider's audit-log equivalent.

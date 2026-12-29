@@ -42,7 +42,8 @@ def _tags(tag_list) -> dict:
 
 
 def bucket_to_resource(name, public=None, encrypted=None,
-                       versioning_enabled=None) -> dict:
+                       versioning_enabled=None,
+                       access_logging_enabled=None) -> dict:
     resource = {"id": name, "type": "storage_bucket", "name": name,
                 "tags": {}}
     if public is not None:
@@ -51,6 +52,8 @@ def bucket_to_resource(name, public=None, encrypted=None,
         resource["encrypted"] = bool(encrypted)
     if versioning_enabled is not None:
         resource["versioning_enabled"] = bool(versioning_enabled)
+    if access_logging_enabled is not None:
+        resource["access_logging_enabled"] = bool(access_logging_enabled)
     return resource
 
 
@@ -91,6 +94,10 @@ def instance_to_resource(inst: dict, region: str = "",
     if avg_cpu_percent_14d is not None:
         resource["avg_cpu_percent_14d"] = round(
             float(avg_cpu_percent_14d), 2)
+    # describe_instances reports PublicIpAddress only when one is
+    # assigned, so presence/absence in a full response is a known
+    # verdict, not a guess (SEC019).
+    resource["has_public_ip"] = bool(inst.get("PublicIpAddress"))
     return resource
 
 
@@ -222,7 +229,7 @@ def _collect_s3(s3, resources, notes):
         name = bucket.get("Name")
         if not name:
             continue
-        public = encrypted = versioning = None
+        public = encrypted = versioning = logging_enabled = None
         try:
             status = s3.get_bucket_policy_status(Bucket=name)
             public = bool((status.get("PolicyStatus") or {})
@@ -246,9 +253,15 @@ def _collect_s3(s3, resources, notes):
                 Bucket=name).get("Status") == "Enabled"
         except Exception as exc:
             _note(notes, f"s3 versioning {name}", exc)
+        try:
+            logging_enabled = bool(s3.get_bucket_logging(
+                Bucket=name).get("LoggingEnabled"))
+        except Exception as exc:
+            _note(notes, f"s3 access logging {name}", exc)
         resources.append(bucket_to_resource(
             name, public=public, encrypted=encrypted,
-            versioning_enabled=versioning))
+            versioning_enabled=versioning,
+            access_logging_enabled=logging_enabled))
 
 
 def _collect_ec2(ec2, cloudwatch, region, resources, notes, now):

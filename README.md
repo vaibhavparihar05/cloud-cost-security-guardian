@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.9.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.10.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,10 +40,14 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.9.0)
+## What works today (v0.10.0)
 
-- **20 rules** across security (SEC001–SEC018), cost (COST001–COST007) and
-  governance (GOV001) — each a small pure function, unit-tested offline.
+- **29 checks** across security (SEC001–SEC021), cost (COST001–COST007)
+  and governance (GOV001), in 23 small pure rule functions, unit-tested
+  offline. New in v0.10.0: SEC019 instance with a public IP, SEC020
+  database deletion protection disabled, SEC021 bucket access logging
+  disabled — each fires only on an explicitly reported field, unknown
+  stays silent.
 - **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
   filtering, and `--fail-on critical` as a CI gate (exit code 1).
 - **Local dashboard** (standard library only, no dependencies) serving the
@@ -74,9 +78,10 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   map Terraform resources into the same inventory, so risks are found
   before deploy and `--fail-on critical` works as a pre-apply CI gate.
   Mapped AWS types: S3 buckets (public ACL/policy, versioning, encryption
-  config), security groups and standalone ingress rules (port ranges
-  expanded to the sensitive ports inside them), EC2 instances, RDS
-  instances (public, unencrypted, no backups), EBS volumes/snapshots,
+  and access-logging config), security groups and standalone ingress
+  rules (port ranges expanded to the sensitive ports inside them), EC2
+  instances (incl. public-IP association), RDS instances (public,
+  unencrypted, no backups, deletion protection), EBS volumes/snapshots,
   Elastic IPs, IAM users, load balancers, AMIs and ACM certificates.
   Honest limits: this is **not** an HCL parser (`.tf` files are not read),
   unmapped types/providers are skipped, companion resources such as
@@ -85,7 +90,7 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   data, so cost rules needing those fields stay silent. Synthetic
   example: `examples/sample_terraform_plan.json` (6 mapped resources,
   10 findings, score 26/100).
-- **86 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **94 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3 (public
   policy, encryption, versioning), EC2 security groups (IPv4+IPv6, port
@@ -95,7 +100,9 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   live scan, not just inventory files. Running instances get 14-day
   average CPU from CloudWatch, so the idle rule (COST001) works on live
   data; memory is not a standard EC2 metric, so COST002 stays silent.
-  Each service is collected independently: a permission failure skips
+  Instances report `has_public_ip` (SEC019) and buckets report access
+  logging (SEC021, via `get_bucket_logging`). Each service is
+  collected independently: a permission failure skips
   that section with a printed note instead of crashing the scan, and
   unknown fields are omitted, never guessed. The mapping layer and
   collector are unit-tested offline against synthetic boto3-shaped
@@ -110,7 +117,9 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   certificates** (SEC010), **Cloud SQL** instances (public IPv4 + open
   authorized networks → SEC006, backups disabled → SEC013) and **service
   accounts** (user-managed key age → SEC009, `roles/owner`/`roles/editor`
-  → SEC008). Running instances get 14-day average CPU from Cloud
+  → SEC008). Instances report `has_public_ip` from their network
+  interfaces (SEC019) and Cloud SQL reports deletion protection
+  (SEC020). Running instances get 14-day average CPU from Cloud
   Monitoring, so the idle rule (COST001) works on live data. Each service
   is collected independently: a permission failure or disabled API skips
   that section with a printed note instead of crashing the scan, and
@@ -153,6 +162,9 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 | SEC018 | high | Root account used within 30 days |
 | COST007 | medium | Load balancer with no healthy targets |
 | GOV001 | low | Missing `env`/`owner` tags (cost attribution) |
+| SEC019 | medium | Compute instance has a public IP address |
+| SEC020 | medium | Database deletion protection disabled |
+| SEC021 | low | Storage bucket access logging disabled |
 
 Savings are **estimates** derived from each resource's `monthly_cost`
 field in the inventory (oversized = roughly half, assuming one size down).
@@ -166,7 +178,7 @@ flowchart LR
     B[Inventory JSON file<br/>any provider] --> D
     C[AWS / GCP providers<br/>read-only, beta] --> D
     T[Terraform plan / state JSON<br/>mapped AWS types] --> D
-    D --> E[20 rules<br/>security · cost · governance]
+    D --> E[29 checks<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
     F --> H[Local dashboard<br/>/ · /api/findings · /api/history]
@@ -233,7 +245,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 86 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 94 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -257,6 +269,8 @@ python3 -m unittest discover -s tests -v   # 86 tests, no dependencies
 - [x] GCP provider hardening — Cloud SQL, images/snapshots, service
       accounts, SSL certificates, Cloud Monitoring CPU, per-service
       failure notes, offline mapper tests (v0.9.0)
+- [x] More rules: public-IP instances, DB deletion protection, bucket
+      access logging, wired into AWS/GCP/Terraform mappers (v0.10.0)
 - [ ] Verify the GCP provider against a real (sandbox) project
       (needs Vaibhav's approval before any project/billing exposure)
 
