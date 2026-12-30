@@ -460,6 +460,78 @@ def bucket_without_access_logging(r):
     return None
 
 
+def instance_allows_imdsv1(r):
+    """SEC022: instance metadata service does not require IMDSv2.
+
+    Field: imdsv2_required (bool). With IMDSv1 allowed, any SSRF or
+    compromised process on the instance can read temporary role
+    credentials with a plain GET — the classic cloud credential-theft
+    path. Unknown (field absent, e.g. providers without an IMDSv1/v2
+    distinction) stays silent.
+    """
+    if r.get("type") != "compute_instance":
+        return None
+    if r.get("imdsv2_required") is False:
+        return _f("SEC022", "Instance allows IMDSv1 (IMDSv2 not required)",
+                  Severity.HIGH, Category.SECURITY, r,
+                  "The instance metadata service answers unauthenticated "
+                  "IMDSv1 requests, so an SSRF bug or any local process "
+                  "can steal the instance role's temporary credentials "
+                  "with a plain HTTP GET.",
+                  "Require IMDSv2 (session tokens) on the instance, set "
+                  "the metadata hop limit to 1, and disable the metadata "
+                  "endpoint entirely if nothing on the instance needs it.")
+    return None
+
+
+def bucket_without_public_access_guardrail(r):
+    """SEC023: bucket has no enforced public-access guardrail.
+
+    Field: public_access_guardrail_enabled (bool) — S3 Block Public
+    Access fully on, or GCS public access prevention enforced. The
+    bucket may be private today, but without the guardrail one policy
+    or ACL change can make it public with nothing stopping it.
+    Unknown stays silent (e.g. GCS "inherited", which an org policy
+    above the bucket may still enforce).
+    """
+    if r.get("type") != "storage_bucket":
+        return None
+    if r.get("public_access_guardrail_enabled") is False:
+        return _f("SEC023", "Bucket public-access guardrail is not "
+                            "enforced",
+                  Severity.HIGH, Category.SECURITY, r,
+                  "No account/bucket-level block stops this bucket from "
+                  "being made public; a single mistaken policy or ACL "
+                  "change exposes its objects to the internet.",
+                  "Turn on S3 Block Public Access (all four settings) "
+                  "or enforce GCS public access prevention, at the "
+                  "account/project level where possible.")
+    return None
+
+
+def bucket_with_legacy_acl_access(r):
+    """SEC024: bucket still allows legacy ACL-based access control.
+
+    Field: acl_access_disabled (bool) — S3 Object Ownership set to
+    BucketOwnerEnforced, or GCS uniform bucket-level access on. ACLs
+    are a second, easy-to-forget permission system beside IAM/policy,
+    and per-object ACLs are how "private" buckets leak one file at a
+    time. Unknown stays silent.
+    """
+    if r.get("type") != "storage_bucket":
+        return None
+    if r.get("acl_access_disabled") is False:
+        return _f("SEC024", "Bucket still allows legacy ACL-based access",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  "Access can be granted through ACLs as well as "
+                  "IAM/policy, so auditing the policy alone does not "
+                  "show who can actually read the objects.",
+                  "Disable ACLs (S3 Object Ownership: BucketOwnerEnforced; "
+                  "GCS: uniform bucket-level access) and manage access "
+                  "only through IAM/bucket policy.")
+    return None
+
+
 ALL_RULES = [
     public_storage_bucket,
     open_security_group,
@@ -484,4 +556,7 @@ ALL_RULES = [
     instance_with_public_ip,
     database_without_deletion_protection,
     bucket_without_access_logging,
+    instance_allows_imdsv1,
+    bucket_without_public_access_guardrail,
+    bucket_with_legacy_acl_access,
 ]

@@ -4,6 +4,42 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.11.0] — 2026-12-30
+
+### Added
+- Three new security checks (32 checks total, SEC001–SEC024 /
+  COST001–COST007 / GOV001): SEC022 instance allows IMDSv1, IMDSv2
+  not required (high — the SSRF credential-theft path), SEC023 bucket
+  public-access guardrail not enforced (high — private today, one
+  policy change from public), SEC024 bucket still allows legacy
+  ACL-based access (medium — a second permission system beside
+  IAM/policy). Each fires only on an explicitly reported field
+  (`imdsv2_required`, `public_access_guardrail_enabled`,
+  `acl_access_disabled`); unknown stays silent, as with every other
+  rule.
+- Wiring so the new checks fire from real inputs, not just inventory
+  files: AWS instances report `imdsv2_required` from
+  `MetadataOptions.HttpTokens` (a disabled metadata endpoint stays
+  silent), S3 buckets report Block Public Access via
+  `get_public_access_block` (all four settings must be on;
+  `NoSuchPublicAccessBlockConfiguration` is a known "off", not a
+  guess) and Object Ownership via `get_bucket_ownership_controls`
+  (`BucketOwnerEnforced` disables ACLs; no ownership controls at all
+  means ACLs were never disabled); GCP buckets report public access
+  prevention (SEC023 only when `enforced` — `inherited` may be
+  enforced by an org policy above the bucket, so it stays unknown)
+  and uniform bucket-level access (SEC024); Terraform mapping reads
+  `metadata_options.http_tokens` and treats an inline canned `acl`
+  on `aws_s3_bucket` as ACL-based access in use. AWS/GCP providers
+  remain beta and unverified against real accounts/projects.
+- Sample inventory extended so all three new checks fire there
+  (17 synthetic resources, 33 findings, score 7/100, ~181/month
+  estimated waste) and `examples/sample_report.md` regenerated.
+  The `--demo` inventory is unchanged (15 resources, 22 findings,
+  score 11/100). The synthetic Terraform plan now also fires SEC024
+  on both buckets (inline canned ACLs): 12 findings, score 20/100.
+  8 new tests (102 total).
+
 ## [0.10.0] — 2026-12-29
 
 ### Added

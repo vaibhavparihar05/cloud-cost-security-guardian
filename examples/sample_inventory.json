@@ -14,7 +14,9 @@
         "env": "prod",
         "owner": "backend"
       },
-      "access_logging_enabled": false
+      "access_logging_enabled": false,
+      "public_access_guardrail_enabled": false,
+      "acl_access_disabled": false
     },
     {
       "id": "bucket-app-assets",
@@ -65,7 +67,8 @@
         "env": "prod",
         "owner": "backend"
       },
-      "has_public_ip": true
+      "has_public_ip": true,
+      "imdsv2_required": false
     },
     {
       "id": "i-old-test-box",

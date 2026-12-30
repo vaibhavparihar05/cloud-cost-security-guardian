@@ -43,7 +43,9 @@ def _tags(tag_list) -> dict:
 
 def bucket_to_resource(name, public=None, encrypted=None,
                        versioning_enabled=None,
-                       access_logging_enabled=None) -> dict:
+                       access_logging_enabled=None,
+                       public_access_guardrail_enabled=None,
+                       acl_access_disabled=None) -> dict:
     resource = {"id": name, "type": "storage_bucket", "name": name,
                 "tags": {}}
     if public is not None:
@@ -54,7 +56,27 @@ def bucket_to_resource(name, public=None, encrypted=None,
         resource["versioning_enabled"] = bool(versioning_enabled)
     if access_logging_enabled is not None:
         resource["access_logging_enabled"] = bool(access_logging_enabled)
+    if public_access_guardrail_enabled is not None:
+        resource["public_access_guardrail_enabled"] = bool(
+            public_access_guardrail_enabled)
+    if acl_access_disabled is not None:
+        resource["acl_access_disabled"] = bool(acl_access_disabled)
     return resource
+
+
+def public_access_block_enabled(config) -> bool | None:
+    """S3 Block Public Access verdict (SEC023): True only when all
+    four settings are on, False when any is explicitly off, None when
+    the configuration was not reported at all."""
+    if not isinstance(config, dict) or not config:
+        return None
+    settings = ("BlockPublicAcls", "IgnorePublicAcls",
+                "BlockPublicPolicy", "RestrictPublicBuckets")
+    if any(config.get(s) is False for s in settings):
+        return False
+    if all(config.get(s) is True for s in settings):
+        return True
+    return None
 
 
 def security_group_to_resource(sg: dict) -> dict:
@@ -98,6 +120,15 @@ def instance_to_resource(inst: dict, region: str = "",
     # assigned, so presence/absence in a full response is a known
     # verdict, not a guess (SEC019).
     resource["has_public_ip"] = bool(inst.get("PublicIpAddress"))
+    # IMDSv2 (SEC022): only judged when MetadataOptions is reported
+    # and the endpoint is enabled; a disabled endpoint cannot serve
+    # IMDSv1 either, and absent options stay unknown.
+    metadata = inst.get("MetadataOptions")
+    if isinstance(metadata, dict) \
+            and metadata.get("HttpEndpoint", "enabled") == "enabled":
+        tokens = metadata.get("HttpTokens")
+        if tokens in ("required", "optional"):
+            resource["imdsv2_required"] = tokens == "required"
     return resource
 
 
@@ -230,6 +261,7 @@ def _collect_s3(s3, resources, notes):
         if not name:
             continue
         public = encrypted = versioning = logging_enabled = None
+        guardrail = acl_disabled = None
         try:
             status = s3.get_bucket_policy_status(Bucket=name)
             public = bool((status.get("PolicyStatus") or {})
@@ -258,10 +290,38 @@ def _collect_s3(s3, resources, notes):
                 Bucket=name).get("LoggingEnabled"))
         except Exception as exc:
             _note(notes, f"s3 access logging {name}", exc)
+        try:
+            guardrail = public_access_block_enabled(
+                s3.get_public_access_block(Bucket=name)
+                .get("PublicAccessBlockConfiguration"))
+        except Exception as exc:
+            # NoSuchPublicAccessBlockConfiguration is a known verdict
+            # (no block configured), not a permission failure.
+            if "NoSuchPublicAccessBlock" in type(exc).__name__ or \
+                    "NoSuchPublicAccessBlock" in str(exc):
+                guardrail = False
+            else:
+                _note(notes, f"s3 public access block {name}", exc)
+        try:
+            rules = (s3.get_bucket_ownership_controls(Bucket=name)
+                     .get("OwnershipControls") or {}).get("Rules") or []
+            ownership = rules[0].get("ObjectOwnership") if rules else None
+            if ownership:
+                acl_disabled = ownership == "BucketOwnerEnforced"
+        except Exception as exc:
+            # No ownership controls configured means ACLs were never
+            # disabled via BucketOwnerEnforced (SEC024).
+            if "OwnershipControlsNotFound" in type(exc).__name__ or \
+                    "OwnershipControlsNotFound" in str(exc):
+                acl_disabled = False
+            else:
+                _note(notes, f"s3 ownership controls {name}", exc)
         resources.append(bucket_to_resource(
             name, public=public, encrypted=encrypted,
             versioning_enabled=versioning,
-            access_logging_enabled=logging_enabled))
+            access_logging_enabled=logging_enabled,
+            public_access_guardrail_enabled=guardrail,
+            acl_access_disabled=acl_disabled))
 
 
 def _collect_ec2(ec2, cloudwatch, region, resources, notes, now):

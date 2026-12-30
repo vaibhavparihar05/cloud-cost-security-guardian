@@ -91,6 +91,16 @@ def bucket_to_resource(bucket: dict) -> dict:
     if bucket.get("versioning_enabled") is not None:
         resource["versioning_enabled"] = bool(
             bucket["versioning_enabled"])
+    # Public access prevention (SEC023): "enforced" is a known
+    # guardrail; "inherited" may still be enforced by an org/folder
+    # policy above the bucket, so it stays unknown rather than firing.
+    if bucket.get("public_access_prevention") == "enforced":
+        resource["public_access_guardrail_enabled"] = True
+    # Uniform bucket-level access (SEC024): when on, ACLs are disabled
+    # and IAM is the only permission system.
+    if bucket.get("uniform_bucket_level_access_enabled") is not None:
+        resource["acl_access_disabled"] = bool(
+            bucket["uniform_bucket_level_access_enabled"])
     return resource
 
 
@@ -477,11 +487,17 @@ class _StorageAdapter:
                             for b in policy.bindings]
             except Exception as exc:
                 iam_error = f"{type(exc).__name__}: {exc}"
+            iam_config = getattr(bucket, "iam_configuration", None)
             buckets.append({
                 "name": bucket.name, "location": bucket.location,
                 "versioning_enabled": bool(bucket.versioning_enabled),
                 "labels": dict(bucket.labels or {}),
                 "iam_bindings": bindings, "iam_error": iam_error,
+                "public_access_prevention": getattr(
+                    iam_config, "public_access_prevention", None),
+                "uniform_bucket_level_access_enabled": getattr(
+                    iam_config, "uniform_bucket_level_access_enabled",
+                    None),
             })
         return buckets
 

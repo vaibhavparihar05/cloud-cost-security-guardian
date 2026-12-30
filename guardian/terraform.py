@@ -104,6 +104,11 @@ def _map_s3_bucket(address, name, v):
         r["public_access"] = False
     if _policy_is_public(v.get("policy")):
         r["public_access"] = True
+    if acl:
+        # An inline canned ACL means ACL-based access is in use
+        # (SEC024); no inline ACL stays unknown, since Object
+        # Ownership may live in a companion resource not merged here.
+        r["acl_access_disabled"] = False
     versioning = v.get("versioning")
     if isinstance(versioning, list) and versioning \
             and isinstance(versioning[0], dict) \
@@ -201,6 +206,13 @@ def _map_instance(address, name, v):
         r["has_public_ip"] = v["associate_public_ip_address"]
     elif isinstance(v.get("public_ip"), str) and v["public_ip"]:
         r["has_public_ip"] = True
+    metadata = v.get("metadata_options")
+    if isinstance(metadata, list) and metadata \
+            and isinstance(metadata[0], dict) \
+            and metadata[0].get("http_endpoint", "enabled") == "enabled":
+        tokens = metadata[0].get("http_tokens")
+        if tokens in ("required", "optional"):
+            r["imdsv2_required"] = tokens == "required"
     return r
 
 

@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 94 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 102 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -52,9 +52,9 @@ Supported `type` values and the fields rules read:
 
 | type | fields |
 |---|---|
-| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled`, `access_logging_enabled` |
+| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled`, `access_logging_enabled`, `public_access_guardrail_enabled`, `acl_access_disabled` |
 | `security_group` | `ingress_rules: [{port, cidr}]` |
-| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost`, `has_public_ip` / `public_ip_address` |
+| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost`, `has_public_ip` / `public_ip_address`, `imdsv2_required` |
 | `block_volume` | `attached_to`, `encrypted`, `monthly_cost` |
 | `database` | `publicly_accessible`, `encrypted`, `backup_retention_days`, `deletion_protection_enabled`, `monthly_cost` |
 | `iam_user` | `console_access`, `mfa_enabled`, `attached_policies`, `access_key_age_days`, `last_activity_days_ago` |
@@ -147,7 +147,9 @@ versioning, encryption and access-logging configuration),
 `aws_security_group_rule`, `aws_vpc_security_group_ingress_rule`
 (ingress only; a wide range such as protocol `-1` expands to the
 sensitive ports inside it), `aws_instance`
-(`associate_public_ip_address` / `public_ip` → SEC019),
+(`associate_public_ip_address` / `public_ip` → SEC019,
+`metadata_options.http_tokens` → SEC022; an inline canned `acl` on
+`aws_s3_bucket` → SEC024),
 `aws_db_instance` (`publicly_accessible`, `storage_encrypted`,
 `backup_retention_period`, `deletion_protection` → SEC020),
 `aws_ebs_volume`, `aws_ebs_snapshot`, `aws_eip`, `aws_iam_user`,
@@ -171,8 +173,8 @@ Coverage limits — read before trusting a clean scan:
   output exits with a clear error message, never a traceback or a
   silently empty scan.
 
-Try it on the synthetic example (6 mapped resources, 10 findings,
-score 26/100; the `aws_sqs_queue` is skipped as unmapped):
+Try it on the synthetic example (6 mapped resources, 12 findings,
+score 20/100; the `aws_sqs_queue` is skipped as unmapped):
 
 ```bash
 python3 -m guardian scan --terraform-plan examples/sample_terraform_plan.json
@@ -194,9 +196,14 @@ Only list/describe/get calls are used, plus IAM credential-report
 generation (report only); nothing is created or modified.
 
 Collected: S3 buckets (public policy status, default encryption,
-versioning, access logging via `get_bucket_logging` → SEC021), EC2
+versioning, access logging via `get_bucket_logging` → SEC021, Block
+Public Access via `get_public_access_block` → SEC023 — no
+configuration at all counts as known-off, Object Ownership via
+`get_bucket_ownership_controls` → SEC024), EC2
 security groups (IPv4+IPv6; wide port ranges expand to the sensitive
-ports inside them), instances (incl. `has_public_ip` → SEC019),
+ports inside them), instances (incl. `has_public_ip` → SEC019 and
+`MetadataOptions.HttpTokens` → SEC022; a disabled metadata endpoint
+stays silent),
 volumes, Elastic IPs,
 owned AMIs (`machine_image`, so SEC015/SEC005 can fire), IAM users
 (console access via login profile, MFA, attached policies) and the
@@ -232,7 +239,9 @@ GCP in tests); **not yet verified against a real GCP project**. Only
 list/get calls are used; nothing is created or modified.
 
 Collected: Cloud Storage buckets (public-access via IAM bindings,
-versioning), Compute instances, VPC firewall rules (mapped to security
+versioning, public access prevention → SEC023 only when `enforced`
+since `inherited` may be enforced above the bucket, uniform
+bucket-level access → SEC024), Compute instances, VPC firewall rules (mapped to security
 groups; port ranges expand to the sensitive ports inside them, disabled
 rules ignored), persistent disks, reserved addresses, snapshots
 (age + public-access via IAM, so COST005/SEC011 can fire), images
@@ -290,7 +299,7 @@ findings). No credentials are sent. Alerting failures never fail the scan.
 ```
 guardian/
   models.py        Finding, ScanResult, severity/category, scoring
-  rules.py         29 checks in 23 rule functions (pure)
+  rules.py         32 checks in 26 rule functions (pure)
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
   history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
@@ -303,7 +312,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             94 unit tests (unittest; pytest-compatible)
+tests/             102 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

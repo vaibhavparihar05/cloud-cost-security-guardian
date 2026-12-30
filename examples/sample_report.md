@@ -1,10 +1,10 @@
 # Cloud Cost & Security Guardian — scan report
 
 - **Account:** sample-inventory (synthetic example)
-- **Scanned:** 2026-12-29T12:29:21+00:00
+- **Scanned:** 2026-12-30T12:29:48+00:00
 - **Resources scanned:** 17
 - **Security score:** 7/100
-- **Findings:** 30 (critical 7, high 7, medium 9, low 7)
+- **Findings:** 33 (critical 7, high 9, medium 10, low 7)
 - **Estimated saving:** 181.00/month (2172.00/year) — estimate based on the inventory's monthly_cost fields, not a billing guarantee.
 
 | Severity | Rule | Finding | Resource | Est. saving/mo |
@@ -23,6 +23,8 @@
 | high | SEC008 | IAM user has full administrator policy | `user-deploy-bot` | — |
 | high | SEC013 | Database has no automated backups | `db-main` | — |
 | high | SEC018 | Root account used recently | `root-account` | — |
+| high | SEC022 | Instance allows IMDSv1 (IMDSv2 not required) | `i-web-1` | — |
+| high | SEC023 | Bucket public-access guardrail is not enforced | `bucket-customer-uploads` | — |
 | medium | COST001 | Idle compute instance | `i-old-test-box` | 74.00 |
 | medium | COST007 | Load balancer with no healthy targets | `lb-old-marketing` | 18.00 |
 | medium | COST003 | Unattached block volume | `vol-orphan-1` | 9.60 |
@@ -32,6 +34,7 @@
 | medium | SEC014 | Storage bucket versioning is disabled | `bucket-customer-uploads` | — |
 | medium | SEC019 | Compute instance has a public IP address | `i-web-1` | — |
 | medium | SEC020 | Database deletion protection is disabled | `db-main` | — |
+| medium | SEC024 | Bucket still allows legacy ACL-based access | `bucket-customer-uploads` | — |
 | low | COST002 | Oversized compute instance | `i-api-oversized` | 60.00 |
 | low | COST006 | Instance stopped for over 30 days | `i-stopped-legacy` | 11.00 |
 | low | COST005 | Snapshot older than 90 days | `snap-ancient` | 4.80 |
@@ -112,6 +115,16 @@
 - **Why it matters:** Root account was used 3 day(s) ago; routine root use hides who did what and bypasses least privilege.
 - **Fix:** Confirm the use was intentional, alert on future root sign-ins, and move the work to a named admin role.
 
+### [HIGH] SEC022 — Instance allows IMDSv1 (IMDSv2 not required)
+- **Resource:** `i-web-1` (compute_instance)
+- **Why it matters:** The instance metadata service answers unauthenticated IMDSv1 requests, so an SSRF bug or any local process can steal the instance role's temporary credentials with a plain HTTP GET.
+- **Fix:** Require IMDSv2 (session tokens) on the instance, set the metadata hop limit to 1, and disable the metadata endpoint entirely if nothing on the instance needs it.
+
+### [HIGH] SEC023 — Bucket public-access guardrail is not enforced
+- **Resource:** `bucket-customer-uploads` (storage_bucket)
+- **Why it matters:** No account/bucket-level block stops this bucket from being made public; a single mistaken policy or ACL change exposes its objects to the internet.
+- **Fix:** Turn on S3 Block Public Access (all four settings) or enforce GCS public access prevention, at the account/project level where possible.
+
 ### [MEDIUM] COST001 — Idle compute instance
 - **Resource:** `i-old-test-box` (compute_instance)
 - **Why it matters:** Average CPU over 14 days is 1.8% while the instance keeps running and billing.
@@ -134,7 +147,7 @@
 
 ### [MEDIUM] SEC010 — TLS certificate expires within 30 days
 - **Resource:** `cert-main-site` (tls_certificate)
-- **Why it matters:** Certificate expires in 8 day(s) (2027-01-06).
+- **Why it matters:** Certificate expires in 7 day(s) (2027-01-06).
 - **Fix:** Renew now and automate renewal so expiry is not manual.
 
 ### [MEDIUM] SEC012 — IAM user inactive for over 90 days
@@ -156,6 +169,11 @@
 - **Resource:** `db-main` (database)
 - **Why it matters:** The database can be deleted by a single API call or console click; one mistaken script or compromised credential can destroy it (backups may still save you, but recovery takes time).
 - **Fix:** Enable deletion protection on production databases and require a deliberate two-step change to remove it.
+
+### [MEDIUM] SEC024 — Bucket still allows legacy ACL-based access
+- **Resource:** `bucket-customer-uploads` (storage_bucket)
+- **Why it matters:** Access can be granted through ACLs as well as IAM/policy, so auditing the policy alone does not show who can actually read the objects.
+- **Fix:** Disable ACLs (S3 Object Ownership: BucketOwnerEnforced; GCS: uniform bucket-level access) and manage access only through IAM/bucket policy.
 
 ### [LOW] COST002 — Oversized compute instance
 - **Resource:** `i-api-oversized` (compute_instance)

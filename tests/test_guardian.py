@@ -25,7 +25,10 @@ from guardian.rules import (bucket_without_versioning, database_without_backups,
                             oversized_instance, public_machine_image,
                             public_snapshot, public_storage_bucket,
                             bucket_without_access_logging,
+                            bucket_with_legacy_acl_access,
+                            bucket_without_public_access_guardrail,
                             database_without_deletion_protection,
+                            instance_allows_imdsv1,
                             instance_with_public_ip, root_account_risks,
                             unused_iam_user,
                             unattached_volume, untagged_resource)
@@ -654,7 +657,9 @@ class TerraformTests(unittest.TestCase):
         self.assertFalse(private["public_access"])
         self.assertTrue(private["encrypted"])
         result = scan([private])
-        self.assertEqual(result.findings, [])
+        # Private and encrypted, but the inline canned ACL means
+        # ACL-based access is still enabled (SEC024, v0.11.0).
+        self.assertEqual(rule_ids(result), ["SEC024"])
 
     def test_database_and_volume_mapping_unknowns_stay_silent(self):
         db = terraform.map_resource(
@@ -875,6 +880,14 @@ class AwsMapperTests(unittest.TestCase):
                 return {"Status": "Suspended"}
             def get_bucket_logging(self, Bucket):
                 return {}  # no LoggingEnabled: access logging off
+            def get_public_access_block(self, Bucket):
+                return {"PublicAccessBlockConfiguration": {
+                    "BlockPublicAcls": True, "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": False,
+                    "RestrictPublicBuckets": True}}
+            def get_bucket_ownership_controls(self, Bucket):
+                return {"OwnershipControls": {"Rules": [
+                    {"ObjectOwnership": "ObjectWriter"}]}}
 
         class FakeEC2:
             def describe_security_groups(self):
@@ -883,7 +896,9 @@ class AwsMapperTests(unittest.TestCase):
                 return {"Reservations": [{"Instances": [
                     {"InstanceId": "i-1", "InstanceType": "t3.micro",
                      "State": {"Name": "running"}, "Tags": [],
-                     "PublicIpAddress": "203.0.113.10"}]}]}
+                     "PublicIpAddress": "203.0.113.10",
+                     "MetadataOptions": {"HttpEndpoint": "enabled",
+                                         "HttpTokens": "optional"}}]}]}
             def describe_volumes(self):
                 return {"Volumes": []}
             def describe_addresses(self):
@@ -936,7 +951,8 @@ class AwsMapperTests(unittest.TestCase):
         ids = [f.rule_id for f in scan_inventory(inventory).findings]
         for expected in ("SEC001", "SEC005", "SEC014", "COST001",
                          "SEC015", "SEC007", "SEC008", "SEC016",
-                         "SEC018", "SEC019", "SEC021"):
+                         "SEC018", "SEC019", "SEC021", "SEC022",
+                         "SEC023", "SEC024"):
             self.assertIn(expected, ids)
 
     def test_collector_degrades_per_service_without_crashing(self):
@@ -1370,6 +1386,150 @@ class ExposureAndResilienceRuleTests(unittest.TestCase):
         self.assertEqual(len(demo.findings), 22)
         self.assertEqual(demo.security_score, 11)
 
+
+class ExposureGuardrailRuleTests(unittest.TestCase):
+    """SEC022-SEC024 (v0.11.0): IMDSv1, public-access guardrail, ACLs."""
+
+    def test_imdsv1_allowed_fires_high_silent_otherwise(self):
+        f = instance_allows_imdsv1(
+            {"id": "i", "type": "compute_instance",
+             "imdsv2_required": False})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("SEC022", Severity.HIGH))
+        for r in ({"id": "i", "type": "compute_instance",
+                   "imdsv2_required": True},
+                  {"id": "i", "type": "compute_instance"},
+                  {"id": "b", "type": "storage_bucket",
+                   "imdsv2_required": False}):
+            self.assertIsNone(instance_allows_imdsv1(r))
+
+    def test_guardrail_off_fires_high_silent_otherwise(self):
+        f = bucket_without_public_access_guardrail(
+            {"id": "b", "type": "storage_bucket",
+             "public_access_guardrail_enabled": False})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("SEC023", Severity.HIGH))
+        for r in ({"id": "b", "type": "storage_bucket",
+                   "public_access_guardrail_enabled": True},
+                  {"id": "b", "type": "storage_bucket"}):
+            self.assertIsNone(bucket_without_public_access_guardrail(r))
+
+    def test_legacy_acl_fires_medium_silent_otherwise(self):
+        f = bucket_with_legacy_acl_access(
+            {"id": "b", "type": "storage_bucket",
+             "acl_access_disabled": False})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("SEC024", Severity.MEDIUM))
+        for r in ({"id": "b", "type": "storage_bucket",
+                   "acl_access_disabled": True},
+                  {"id": "b", "type": "storage_bucket"}):
+            self.assertIsNone(bucket_with_legacy_acl_access(r))
+
+    def test_aws_mappers_emit_guardrail_fields(self):
+        from guardian.providers.aws import (instance_to_resource,
+                                            public_access_block_enabled)
+        base = {"InstanceId": "i-1", "State": {"Name": "running"}}
+        optional = instance_to_resource(
+            {**base, "MetadataOptions": {"HttpEndpoint": "enabled",
+                                         "HttpTokens": "optional"}},
+            "ap-south-1")
+        self.assertFalse(optional["imdsv2_required"])
+        required = instance_to_resource(
+            {**base, "MetadataOptions": {"HttpEndpoint": "enabled",
+                                         "HttpTokens": "required"}},
+            "ap-south-1")
+        self.assertTrue(required["imdsv2_required"])
+        disabled = instance_to_resource(
+            {**base, "MetadataOptions": {"HttpEndpoint": "disabled",
+                                         "HttpTokens": "optional"}},
+            "ap-south-1")
+        self.assertNotIn("imdsv2_required", disabled)
+        self.assertNotIn("imdsv2_required",
+                         instance_to_resource(base, "ap-south-1"))
+        all_on = {"BlockPublicAcls": True, "IgnorePublicAcls": True,
+                  "BlockPublicPolicy": True,
+                  "RestrictPublicBuckets": True}
+        self.assertTrue(public_access_block_enabled(all_on))
+        self.assertFalse(public_access_block_enabled(
+            {**all_on, "BlockPublicPolicy": False}))
+        self.assertIsNone(public_access_block_enabled({}))
+        self.assertIsNone(public_access_block_enabled(None))
+
+    def test_aws_collector_missing_guardrails_are_known_off(self):
+        from guardian.providers.aws import collect_inventory
+
+        class FakeS3:
+            def list_buckets(self):
+                return {"Buckets": [{"Name": "legacy"}]}
+            def get_bucket_policy_status(self, Bucket):
+                return {"PolicyStatus": {"IsPublic": False}}
+            def get_bucket_encryption(self, Bucket):
+                return {}
+            def get_bucket_versioning(self, Bucket):
+                return {"Status": "Enabled"}
+            def get_bucket_logging(self, Bucket):
+                return {"LoggingEnabled": {"TargetBucket": "logs"}}
+            def get_public_access_block(self, Bucket):
+                raise Exception("NoSuchPublicAccessBlockConfiguration")
+            def get_bucket_ownership_controls(self, Bucket):
+                raise Exception("OwnershipControlsNotFoundError")
+
+        inventory = collect_inventory(clients={"s3": FakeS3()})
+        bucket = inventory["resources"][0]
+        self.assertFalse(bucket["public_access_guardrail_enabled"])
+        self.assertFalse(bucket["acl_access_disabled"])
+        # Known-off verdicts are findings, not degradation notes.
+        self.assertFalse(any("public access block" in n
+                             or "ownership" in n
+                             for n in inventory["notes"]))
+
+    def test_gcp_mapper_guardrail_fields(self):
+        from guardian.providers.gcp import bucket_to_resource
+        enforced = bucket_to_resource(
+            {"name": "b", "public_access_prevention": "enforced",
+             "uniform_bucket_level_access_enabled": True})
+        self.assertTrue(enforced["public_access_guardrail_enabled"])
+        self.assertTrue(enforced["acl_access_disabled"])
+        inherited = bucket_to_resource(
+            {"name": "b", "public_access_prevention": "inherited",
+             "uniform_bucket_level_access_enabled": False})
+        # Inherited may be enforced above the bucket: unknown, silent.
+        self.assertNotIn("public_access_guardrail_enabled", inherited)
+        self.assertFalse(inherited["acl_access_disabled"])
+        unknown = bucket_to_resource({"name": "b"})
+        self.assertNotIn("acl_access_disabled", unknown)
+
+    def test_terraform_mappers_emit_guardrail_fields(self):
+        from guardian.terraform import map_resource
+        inst = map_resource(
+            "aws_instance", "aws_instance.web", "web",
+            {"metadata_options": [{"http_endpoint": "enabled",
+                                   "http_tokens": "optional"}]})
+        self.assertFalse(inst["imdsv2_required"])
+        hardened = map_resource(
+            "aws_instance", "aws_instance.web", "web",
+            {"metadata_options": [{"http_tokens": "required"}]})
+        self.assertTrue(hardened["imdsv2_required"])
+        unknown = map_resource("aws_instance", "aws_instance.x", "x", {})
+        self.assertNotIn("imdsv2_required", unknown)
+        bucket = map_resource("aws_s3_bucket", "aws_s3_bucket.assets",
+                              "assets", {"acl": "private"})
+        self.assertFalse(bucket["acl_access_disabled"])
+        no_acl = map_resource("aws_s3_bucket", "aws_s3_bucket.y", "y", {})
+        self.assertNotIn("acl_access_disabled", no_acl)
+
+    def test_sample_inventory_fires_new_rules_demo_unchanged(self):
+        import pathlib
+        sample = json.loads(pathlib.Path(
+            "examples/sample_inventory.json").read_text())
+        result = scan_inventory(sample)
+        for expected in ("SEC022", "SEC023", "SEC024"):
+            self.assertIn(expected, rule_ids(result))
+        self.assertEqual(len(result.findings), 33)
+        self.assertEqual(result.security_score, 7)
+        demo = scan_inventory(demo_inventory())
+        self.assertEqual(len(demo.findings), 22)
+        self.assertEqual(demo.security_score, 11)
 
 
 if __name__ == "__main__":
