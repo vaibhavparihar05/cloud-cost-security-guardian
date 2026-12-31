@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 102 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 109 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -59,7 +59,7 @@ Supported `type` values and the fields rules read:
 | `database` | `publicly_accessible`, `encrypted`, `backup_retention_days`, `deletion_protection_enabled`, `monthly_cost` |
 | `iam_user` | `console_access`, `mfa_enabled`, `attached_policies`, `access_key_age_days`, `last_activity_days_ago` |
 | `elastic_ip` | `associated_with`, `monthly_cost` |
-| `snapshot` | `age_days`, `public_access`, `monthly_cost` |
+| `snapshot` | `age_days`, `public_access`, `encrypted`, `monthly_cost` |
 | `load_balancer` | `healthy_targets`, `monthly_cost` |
 | `tls_certificate` | `expires_on` (ISO date) |
 | `machine_image` | `public_access`, `encrypted` (AMI / cloud image) |
@@ -152,7 +152,8 @@ sensitive ports inside it), `aws_instance`
 `aws_s3_bucket` → SEC024),
 `aws_db_instance` (`publicly_accessible`, `storage_encrypted`,
 `backup_retention_period`, `deletion_protection` → SEC020),
-`aws_ebs_volume`, `aws_ebs_snapshot`, `aws_eip`, `aws_iam_user`,
+`aws_ebs_volume`, `aws_ebs_snapshot` (`encrypted` → SEC005),
+`aws_eip`, `aws_iam_user`,
 `aws_lb`/`aws_alb`, `aws_ami`, `aws_acm_certificate`.
 
 Coverage limits — read before trusting a clean scan:
@@ -205,17 +206,28 @@ ports inside them), instances (incl. `has_public_ip` → SEC019 and
 `MetadataOptions.HttpTokens` → SEC022; a disabled metadata endpoint
 stays silent),
 volumes, Elastic IPs,
-owned AMIs (`machine_image`, so SEC015/SEC005 can fire), IAM users
-(console access via login profile, MFA, attached policies) and the
+owned AMIs (`machine_image`, so SEC015/SEC005 can fire), owned EBS
+snapshots (age from `StartTime`, encryption, public access via
+`describe_snapshot_attribute` create-volume permission, so SEC011/
+COST005/SEC005 can fire), IAM users
+(console access via login profile, MFA, attached policies), the
 root account (`root_account`: MFA/access keys from
 `get_account_summary`, last-used from the credential report, so
-SEC016–SEC018 can fire). Running instances also get
+SEC016–SEC018 can fire), RDS databases (`database`: public access,
+storage encryption, backup retention, deletion protection and tags,
+so SEC006/SEC005/SEC013/SEC020 can fire), ELBv2 load balancers
+(`load_balancer`: healthy targets counted across target groups via
+`describe_target_health`, so COST007 can fire — no target groups is a
+known 0, a failed health call stays unknown) and ACM certificates
+(`tls_certificate`: issued and expired certificates with expiry from
+`describe_certificate`, so SEC010 can fire). Running instances also get
 `avg_cpu_percent_14d` from CloudWatch `CPUUtilization` (daily
 averages), enabling COST001 on live data; EC2 has no standard memory
 metric, so `avg_memory_percent_14d` is never set and COST002 stays
 silent on live scans.
 
-Graceful degradation: S3/EC2/IAM are collected independently. If a
+Graceful degradation: S3/EC2/IAM/RDS/ELBv2/ACM are collected
+independently (snapshots degrade separately inside EC2). If a
 call fails (usually missing read permission), that section is skipped,
 a `note: ... skipped (...)` line is printed to stderr, and the rest
 of the scan still runs. Fields an API does not report are omitted —
@@ -312,7 +324,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             102 unit tests (unittest; pytest-compatible)
+tests/             109 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

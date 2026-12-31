@@ -170,6 +170,120 @@ def image_to_resource(image: dict, region: str = "") -> dict:
     return resource
 
 
+def _age_days(value, now=None):
+    """Whole days between an AWS timestamp (datetime or ISO string)
+    and ``now``, or None when the value cannot be parsed."""
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str) and value:
+        parsed = _parse_aws_datetime(value)
+        if parsed is None:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    reference = now or datetime.now(timezone.utc)
+    if reference.tzinfo is None:
+        reference = reference.replace(tzinfo=timezone.utc)
+    return max(0, (reference - parsed).days)
+
+
+def snapshot_public_from_permissions(permissions):
+    """Public verdict from describe_snapshot_attribute
+    createVolumePermission entries: True when the ``all`` group may
+    create volumes from the snapshot, False when permissions were
+    reported without it, None when not reported at all."""
+    if not isinstance(permissions, list):
+        return None
+    return any(isinstance(p, dict) and p.get("Group") == "all"
+               for p in permissions)
+
+
+def snapshot_to_resource(snap: dict, region: str = "",
+                         public_access=None, now=None) -> dict:
+    """EBS snapshot -> snapshot, so SEC011 (public), COST005 (old)
+    and SEC005 (unencrypted) can fire from a live scan. Public access
+    is not in describe_snapshots output, so it is passed in from the
+    per-snapshot attribute call; unknown stays omitted."""
+    resource = {
+        "id": snap.get("SnapshotId", "unknown"), "type": "snapshot",
+        "name": snap.get("Description", ""), "region": region,
+        "tags": _tags(snap.get("Tags")),
+    }
+    if isinstance(snap.get("Encrypted"), bool):
+        resource["encrypted"] = snap["Encrypted"]
+    age = _age_days(snap.get("StartTime"), now=now)
+    if age is not None:
+        resource["age_days"] = age
+    if public_access is not None:
+        resource["public_access"] = bool(public_access)
+    return resource
+
+
+def database_to_resource(db: dict, region: str = "", tags=None) -> dict:
+    """RDS instance -> database, so SEC006 (public), SEC005
+    (unencrypted), SEC013 (no backups) and SEC020 (deletion
+    protection off) can fire from a live scan. Only fields RDS
+    actually reported are set; tags come from a separate call."""
+    resource = {
+        "id": db.get("DBInstanceIdentifier", "unknown"),
+        "type": "database", "name": db.get("DBInstanceIdentifier", ""),
+        "region": region, "tags": dict(tags) if tags else {},
+    }
+    if isinstance(db.get("PubliclyAccessible"), bool):
+        resource["publicly_accessible"] = db["PubliclyAccessible"]
+    if isinstance(db.get("StorageEncrypted"), bool):
+        resource["encrypted"] = db["StorageEncrypted"]
+    retention = db.get("BackupRetentionPeriod")
+    if isinstance(retention, (int, float)) \
+            and not isinstance(retention, bool):
+        resource["backup_retention_days"] = retention
+    if isinstance(db.get("DeletionProtection"), bool):
+        resource["deletion_protection_enabled"] = \
+            db["DeletionProtection"]
+    return resource
+
+
+def load_balancer_to_resource(lb: dict, region: str = "",
+                              healthy_targets=None, tags=None) -> dict:
+    """ELBv2 load balancer -> load_balancer, so COST007 (no healthy
+    targets) can fire from a live scan. ``healthy_targets`` is the
+    counted healthy targets across its target groups, or None when
+    target health could not be read (unknown, never guessed as 0)."""
+    resource = {
+        "id": lb.get("LoadBalancerArn")
+        or lb.get("LoadBalancerName", "unknown"),
+        "type": "load_balancer",
+        "name": lb.get("LoadBalancerName", ""), "region": region,
+        "tags": dict(tags) if tags else {},
+    }
+    if healthy_targets is not None:
+        resource["healthy_targets"] = int(healthy_targets)
+    return resource
+
+
+def certificate_to_resource(cert: dict, region: str = "") -> dict:
+    """ACM certificate -> tls_certificate, so SEC010 (expiring /
+    expired) can fire from a live scan. An unparseable or missing
+    NotAfter stays omitted rather than guessed."""
+    resource = {
+        "id": cert.get("CertificateArn", "unknown"),
+        "type": "tls_certificate",
+        "name": cert.get("DomainName", ""), "region": region,
+    }
+    not_after = cert.get("NotAfter")
+    if isinstance(not_after, datetime):
+        resource["expires_on"] = not_after.date().isoformat()
+    elif isinstance(not_after, str) and len(not_after) >= 10:
+        try:
+            resource["expires_on"] = datetime.fromisoformat(
+                not_after.replace("Z", "+00:00")).date().isoformat()
+        except ValueError:
+            pass
+    return resource
+
+
 def iam_user_to_resource(user: dict, mfa_enabled=None,
                          attached_policies=None,
                          console_access=None) -> dict:
@@ -354,9 +468,100 @@ def _collect_ec2(ec2, cloudwatch, region, resources, notes, now):
         resources.append(volume_to_resource(vol, region))
     for addr in ec2.describe_addresses().get("Addresses", []) or []:
         resources.append(address_to_resource(addr))
+    # Snapshots are a sub-section: a DescribeSnapshots denial must
+    # not lose the instances/volumes already collected above.
+    try:
+        for snap in ec2.describe_snapshots(
+                OwnerIds=["self"]).get("Snapshots", []) or []:
+            public = None
+            snap_id = snap.get("SnapshotId")
+            if snap_id:
+                try:
+                    attribute = ec2.describe_snapshot_attribute(
+                        SnapshotId=snap_id,
+                        Attribute="createVolumePermission")
+                    public = snapshot_public_from_permissions(
+                        attribute.get("CreateVolumePermissions"))
+                except Exception as exc:
+                    _note(notes, f"ec2 snapshot attribute {snap_id}",
+                          exc)
+            resources.append(snapshot_to_resource(
+                snap, region, public_access=public, now=now))
+    except Exception as exc:
+        _note(notes, "ec2 snapshots", exc)
     for image in ec2.describe_images(
             Owners=["self"]).get("Images", []) or []:
         resources.append(image_to_resource(image, region))
+
+
+def _collect_rds(rds, region, resources, notes):
+    for db in rds.describe_db_instances().get("DBInstances", []) or []:
+        tags = {}
+        arn = db.get("DBInstanceArn")
+        if arn:
+            try:
+                tags = _tags(rds.list_tags_for_resource(
+                    ResourceName=arn).get("TagList"))
+            except Exception as exc:
+                _note(notes, f"rds tags {db.get('DBInstanceIdentifier')}",
+                      exc)
+        resources.append(database_to_resource(db, region, tags=tags))
+
+
+def _collect_elbv2(elbv2, region, resources, notes):
+    for lb in elbv2.describe_load_balancers().get(
+            "LoadBalancers", []) or []:
+        arn = lb.get("LoadBalancerArn")
+        healthy = None
+        tags = {}
+        if arn:
+            try:
+                groups = elbv2.describe_target_groups(
+                    LoadBalancerArn=arn).get("TargetGroups", []) or []
+                # No target groups at all is a known 0 (routes
+                # nowhere); a failed health call is unknown.
+                healthy = 0
+                for group in groups:
+                    health = elbv2.describe_target_health(
+                        TargetGroupArn=group.get("TargetGroupArn"))
+                    healthy += sum(
+                        1 for target in health.get(
+                            "TargetHealthDescriptions", []) or []
+                        if (target.get("TargetHealth") or {}).get(
+                            "State") == "healthy")
+            except Exception as exc:
+                healthy = None
+                _note(notes,
+                      f"elbv2 target health {lb.get('LoadBalancerName')}",
+                      exc)
+            try:
+                descriptions = elbv2.describe_tags(
+                    ResourceArns=[arn]).get("TagDescriptions", []) or []
+                if descriptions:
+                    tags = _tags(descriptions[0].get("Tags"))
+            except Exception as exc:
+                _note(notes,
+                      f"elbv2 tags {lb.get('LoadBalancerName')}", exc)
+        resources.append(load_balancer_to_resource(
+            lb, region, healthy_targets=healthy, tags=tags))
+
+
+def _collect_acm(acm, region, resources, notes):
+    summaries = acm.list_certificates(
+        CertificateStatuses=["ISSUED", "EXPIRED"]).get(
+        "CertificateSummaryList", []) or []
+    for summary in summaries:
+        cert = dict(summary)
+        arn = summary.get("CertificateArn")
+        if arn:
+            try:
+                cert.update(acm.describe_certificate(
+                    CertificateArn=arn).get("Certificate") or {})
+            except Exception as exc:
+                # Keep the certificate with unknown expiry; SEC010
+                # stays silent instead of guessing a date.
+                _note(notes, f"acm certificate {arn}", exc)
+        resources.append(certificate_to_resource(cert, region))
 
 
 def _collect_iam(iam, resources, notes, now):
@@ -413,8 +618,8 @@ def _collect_iam(iam, resources, notes, now):
 def collect_inventory(region: str = "ap-south-1", clients=None,
                       now=None) -> dict:
     """Collect a read-only inventory. ``clients`` (dict with optional
-    s3/ec2/iam/cloudwatch entries) is injectable for offline tests;
-    when omitted, real boto3 clients are created."""
+    s3/ec2/iam/cloudwatch/rds/elbv2/acm entries) is injectable for
+    offline tests; when omitted, real boto3 clients are created."""
     now = now or datetime.now(timezone.utc)
     if clients is None:
         try:
@@ -428,6 +633,9 @@ def collect_inventory(region: str = "ap-south-1", clients=None,
             "ec2": boto3.client("ec2", region_name=region),
             "iam": boto3.client("iam"),
             "cloudwatch": boto3.client("cloudwatch", region_name=region),
+            "rds": boto3.client("rds", region_name=region),
+            "elbv2": boto3.client("elbv2", region_name=region),
+            "acm": boto3.client("acm", region_name=region),
         }
 
     resources: list[dict] = []
@@ -439,6 +647,12 @@ def collect_inventory(region: str = "ap-south-1", clients=None,
                                      region, resources, notes, now)),
         ("iam", lambda: _collect_iam(clients["iam"], resources, notes,
                                      now)),
+        ("rds", lambda: _collect_rds(clients["rds"], region,
+                                     resources, notes)),
+        ("elbv2", lambda: _collect_elbv2(clients["elbv2"], region,
+                                         resources, notes)),
+        ("acm", lambda: _collect_acm(clients["acm"], region,
+                                     resources, notes)),
     ]
     for name, collect in sections:
         if clients.get(name) is None:

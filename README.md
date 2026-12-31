@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.11.0 — working scanner with synthetic demo data; real-cloud provider is beta (see below).**
+**Status: v0.12.0 — working scanner with synthetic demo data; real-cloud providers are beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,14 +40,14 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.11.0)
+## What works today (v0.12.0)
 
 - **32 checks** across security (SEC001–SEC024), cost (COST001–COST007)
   and governance (GOV001), in 26 small pure rule functions, unit-tested
-  offline. New in v0.11.0: SEC022 instance allows IMDSv1 (IMDSv2 not
-  required), SEC023 bucket public-access guardrail not enforced,
-  SEC024 bucket still allows legacy ACL-based access — each fires only
-  on an explicitly reported field, unknown stays silent.
+  offline. Each fires only on an explicitly reported field; unknown
+  stays silent. New in v0.12.0: the AWS provider now also collects RDS
+  databases, ELBv2 load balancers, EBS snapshots and ACM certificates
+  (below), and SEC005 (unencrypted at rest) now covers snapshots too.
 - **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
   filtering, and `--fail-on critical` as a CI gate (exit code 1).
 - **Local dashboard** (standard library only, no dependencies) serving the
@@ -91,14 +91,21 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   data, so cost rules needing those fields stay silent. Synthetic
   example: `examples/sample_terraform_plan.json` (6 mapped resources,
   12 findings, score 20/100).
-- **102 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **109 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3 (public
   policy, encryption, versioning), EC2 security groups (IPv4+IPv6, port
-  ranges expanded), instances, volumes, IPs, **AMIs** and IAM users,
-  plus the **root account** (MFA/access keys from the account summary,
-  last-used from the credential report) — so SEC015–SEC018 fire from a
-  live scan, not just inventory files. Running instances get 14-day
+  ranges expanded), instances, volumes, IPs, **AMIs**, **EBS snapshots**
+  (age, encryption, public via create-volume permission — SEC011/
+  COST005/SEC005), IAM users, plus the **root account** (MFA/access
+  keys from the account summary, last-used from the credential report)
+  — so SEC015–SEC018 fire from a live scan, not just inventory files.
+  It also collects **RDS databases** (public, encryption, backup
+  retention, deletion protection, tags — SEC006/SEC005/SEC013/SEC020),
+  **ELBv2 load balancers** (healthy targets counted across target
+  groups — COST007; a failed health call stays unknown, never a
+  guessed 0) and **ACM certificates** (issued + expired, expiry —
+  SEC010). Running instances get 14-day
   average CPU from CloudWatch, so the idle rule (COST001) works on live
   data; memory is not a standard EC2 metric, so COST002 stays silent.
   Instances report `has_public_ip` (SEC019) and IMDSv2 requirement
@@ -256,7 +263,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 102 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 109 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -284,6 +291,8 @@ python3 -m unittest discover -s tests -v   # 102 tests, no dependencies
       access logging, wired into AWS/GCP/Terraform mappers (v0.10.0)
 - [x] More rules: IMDSv1 allowed, bucket public-access guardrail,
       legacy ACL access, wired into AWS/GCP/Terraform mappers (v0.11.0)
+- [x] AWS provider completion — RDS databases, ELBv2 load balancers,
+      EBS snapshots, ACM certificates; SEC005 covers snapshots (v0.12.0)
 - [ ] Verify the GCP provider against a real (sandbox) project
       (needs Vaibhav's approval before any project/billing exposure)
 

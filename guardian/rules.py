@@ -89,7 +89,7 @@ def open_security_group(r):
 
 def unencrypted_storage(r):
     if r.get("type") not in ("block_volume", "database", "storage_bucket",
-                             "machine_image"):
+                             "machine_image", "snapshot"):
         return None
     if r.get("encrypted") is False:
         return _f("SEC005", "Storage is not encrypted at rest",

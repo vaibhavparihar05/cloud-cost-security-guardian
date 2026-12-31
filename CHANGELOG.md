@@ -4,6 +4,36 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.12.0] — 2026-12-31
+
+### Added
+- AWS provider completion (beta, still unverified against a real
+  account): the collector now also emits RDS databases
+  (`describe_db_instances` + tags — SEC006 public, SEC005
+  unencrypted, SEC013 no backups, SEC020 deletion protection off),
+  ELBv2 load balancers (healthy targets counted across target
+  groups via `describe_target_health` — COST007; no target groups
+  is a known 0, a failed health call stays unknown, never a
+  guessed 0), owned EBS snapshots (age from `StartTime`, encryption,
+  public access via `describe_snapshot_attribute`
+  create-volume permission — SEC011/COST005/SEC005) and ACM
+  certificates (issued + expired, expiry via `describe_certificate`
+  — SEC010). Until now those checks could only fire on AWS from
+  inventory files, while GCP already collected the equivalents.
+  Each new service (RDS/ELBv2/ACM, and snapshots inside EC2)
+  degrades independently: a permission failure skips that section
+  with a printed note, and unknown fields are omitted, never
+  guessed. Pure mappers plus fake-client collector tests, offline
+  as before.
+- SEC005 (storage not encrypted at rest) now also covers `snapshot`
+  resources, and the Terraform mapper reads `encrypted` on
+  `aws_ebs_snapshot`. Check count unchanged: 32 checks
+  (SEC001–SEC024 / COST001–COST007 / GOV001).
+- 7 new tests (109 total). Demo unchanged: 15 synthetic resources,
+  22 findings, score 11/100, ~181/month estimated waste; sample
+  inventory unchanged (33 findings, score 7/100). AWS/GCP providers
+  remain beta and unverified against real accounts/projects.
+
 ## [0.11.0] — 2026-12-30
 
 ### Added

@@ -264,7 +264,10 @@ def _map_load_balancer(address, name, v):
 
 
 def _map_snapshot(address, name, v):
-    return _base(address, name, v, "snapshot")
+    r = _base(address, name, v, "snapshot")
+    if isinstance(v.get("encrypted"), bool):
+        r["encrypted"] = v["encrypted"]
+    return r
 
 
 def _map_ami(address, name, v):

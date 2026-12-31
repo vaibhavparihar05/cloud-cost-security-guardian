@@ -903,6 +903,9 @@ class AwsMapperTests(unittest.TestCase):
                 return {"Volumes": []}
             def describe_addresses(self):
                 return {"Addresses": []}
+            def describe_snapshots(self, OwnerIds):
+                assert OwnerIds == ["self"]
+                return {"Snapshots": []}
             def describe_images(self, Owners):
                 assert Owners == ["self"]
                 return {"Images": [{"ImageId": "ami-9", "Public": True,
@@ -938,10 +941,20 @@ class AwsMapperTests(unittest.TestCase):
                     "<root_account>,2026-12-27T00:00:00+00:00,N/A,N/A\n"
                 ).encode()}
 
+        class FakeEmpty:
+            def describe_db_instances(self):
+                return {"DBInstances": []}
+            def describe_load_balancers(self):
+                return {"LoadBalancers": []}
+            def list_certificates(self, CertificateStatuses):
+                return {"CertificateSummaryList": []}
+
         inventory = collect_inventory(
             region="ap-south-1",
             clients={"s3": FakeS3(), "ec2": FakeEC2(), "iam": FakeIAM(),
-                     "cloudwatch": FakeCloudWatch()},
+                     "cloudwatch": FakeCloudWatch(),
+                     "rds": FakeEmpty(), "elbv2": FakeEmpty(),
+                     "acm": FakeEmpty()},
             now=datetime(2026, 12, 28, tzinfo=timezone.utc))
         self.assertEqual(inventory["notes"], [])
         types = {r["type"] for r in inventory["resources"]}
@@ -996,7 +1009,8 @@ class AwsMapperTests(unittest.TestCase):
         from guardian.providers.aws import collect_inventory
         inventory = collect_inventory(clients={})
         self.assertEqual(inventory["resources"], [])
-        self.assertEqual(len(inventory["notes"]), 3)
+        # s3, ec2, iam, rds, elbv2, acm — each noted, none crashes.
+        self.assertEqual(len(inventory["notes"]), 6)
 
 
 class GcpHardeningTests(unittest.TestCase):
@@ -1530,6 +1544,237 @@ class ExposureGuardrailRuleTests(unittest.TestCase):
         demo = scan_inventory(demo_inventory())
         self.assertEqual(len(demo.findings), 22)
         self.assertEqual(demo.security_score, 11)
+
+
+class AwsProviderCompletionTests(unittest.TestCase):
+    """v0.12.0: AWS RDS / ELBv2 / EBS snapshots / ACM collection, so
+    SEC005/006/010/011/013/020 and COST005/007 fire on live scans.
+    Synthetic boto3-shaped data and fake clients only; no live AWS."""
+
+    def test_database_mapper_fires_and_stays_silent(self):
+        from guardian.providers.aws import database_to_resource
+        risky = database_to_resource(
+            {"DBInstanceIdentifier": "orders-db",
+             "PubliclyAccessible": True, "StorageEncrypted": False,
+             "BackupRetentionPeriod": 0, "DeletionProtection": False},
+            "ap-south-1", tags={"env": "prod", "owner": "backend"})
+        ids = rule_ids(scan([risky]))
+        for expected in ("SEC006", "SEC005", "SEC013", "SEC020"):
+            self.assertIn(expected, ids)
+        healthy = database_to_resource(
+            {"DBInstanceIdentifier": "safe-db",
+             "PubliclyAccessible": False, "StorageEncrypted": True,
+             "BackupRetentionPeriod": 7, "DeletionProtection": True},
+            tags={"env": "prod", "owner": "backend"})
+        self.assertEqual(scan([healthy]).findings, [])
+        unknown = database_to_resource(
+            {"DBInstanceIdentifier": "mystery-db"})
+        for field in ("publicly_accessible", "encrypted",
+                      "backup_retention_days",
+                      "deletion_protection_enabled"):
+            self.assertNotIn(field, unknown)
+
+    def test_snapshot_mapper_and_public_permissions(self):
+        from datetime import datetime, timezone
+        from guardian.providers.aws import (
+            snapshot_public_from_permissions, snapshot_to_resource)
+        self.assertTrue(snapshot_public_from_permissions(
+            [{"Group": "all"}]))
+        self.assertFalse(snapshot_public_from_permissions(
+            [{"UserId": "123456789012"}]))
+        self.assertFalse(snapshot_public_from_permissions([]))
+        self.assertIsNone(snapshot_public_from_permissions(None))
+        snap = snapshot_to_resource(
+            {"SnapshotId": "snap-1", "Encrypted": False,
+             "StartTime": datetime(2026, 1, 1, tzinfo=timezone.utc),
+             "Tags": [{"Key": "env", "Value": "prod"},
+                      {"Key": "owner", "Value": "backend"}]},
+            "ap-south-1", public_access=True,
+            now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+        self.assertEqual(snap["age_days"], 364)
+        ids = rule_ids(scan([snap]))
+        for expected in ("SEC011", "COST005", "SEC005"):
+            self.assertIn(expected, ids)
+        unknown = snapshot_to_resource({"SnapshotId": "snap-2"})
+        self.assertNotIn("public_access", unknown)
+        self.assertNotIn("age_days", unknown)
+        self.assertNotIn("encrypted", unknown)
+
+    def test_load_balancer_mapper_healthy_targets(self):
+        from guardian.providers.aws import load_balancer_to_resource
+        lb = {"LoadBalancerArn": "arn:aws:elasticloadbalancing:x",
+              "LoadBalancerName": "web-lb"}
+        tags = {"env": "prod", "owner": "backend"}
+        idle = load_balancer_to_resource(lb, healthy_targets=0,
+                                         tags=tags)
+        self.assertIn("COST007", rule_ids(scan([idle])))
+        busy = load_balancer_to_resource(lb, healthy_targets=2,
+                                         tags=tags)
+        self.assertEqual(scan([busy]).findings, [])
+        unknown = load_balancer_to_resource(lb, tags=tags)
+        self.assertNotIn("healthy_targets", unknown)
+        self.assertEqual(scan([unknown]).findings, [])
+
+    def test_certificate_mapper_expiry(self):
+        from datetime import datetime, timezone
+        from guardian.providers.aws import certificate_to_resource
+        expired = certificate_to_resource(
+            {"CertificateArn": "arn:acm:1", "DomainName": "old.example",
+             "NotAfter": datetime(2020, 1, 1, tzinfo=timezone.utc)})
+        self.assertEqual(expired["expires_on"], "2020-01-01")
+        self.assertIn("SEC010", rule_ids(scan([expired])))
+        valid = certificate_to_resource(
+            {"CertificateArn": "arn:acm:2", "DomainName": "ok.example",
+             "NotAfter": "2099-01-01T00:00:00+00:00"})
+        self.assertEqual(valid["expires_on"], "2099-01-01")
+        self.assertEqual(scan([valid]).findings, [])
+        unknown = certificate_to_resource(
+            {"CertificateArn": "arn:acm:3", "NotAfter": "not-a-date"})
+        self.assertNotIn("expires_on", unknown)
+
+    def test_collector_new_services_end_to_end(self):
+        from datetime import datetime, timezone
+        from guardian.providers.aws import collect_inventory
+
+        class FakeEC2:
+            def describe_security_groups(self):
+                return {"SecurityGroups": []}
+            def describe_instances(self):
+                return {"Reservations": []}
+            def describe_volumes(self):
+                return {"Volumes": []}
+            def describe_addresses(self):
+                return {"Addresses": []}
+            def describe_snapshots(self, OwnerIds):
+                assert OwnerIds == ["self"]
+                return {"Snapshots": [{
+                    "SnapshotId": "snap-9", "Encrypted": True,
+                    "StartTime": datetime(2026, 6, 1,
+                                          tzinfo=timezone.utc),
+                    "Tags": [{"Key": "env", "Value": "prod"},
+                             {"Key": "owner", "Value": "backend"}]}]}
+            def describe_snapshot_attribute(self, SnapshotId, Attribute):
+                assert Attribute == "createVolumePermission"
+                return {"CreateVolumePermissions": [{"Group": "all"}]}
+            def describe_images(self, Owners):
+                return {"Images": []}
+
+        class FakeRDS:
+            def describe_db_instances(self):
+                return {"DBInstances": [{
+                    "DBInstanceIdentifier": "orders-db",
+                    "DBInstanceArn": "arn:aws:rds:db:orders-db",
+                    "PubliclyAccessible": True,
+                    "StorageEncrypted": True,
+                    "BackupRetentionPeriod": 7,
+                    "DeletionProtection": True}]}
+            def list_tags_for_resource(self, ResourceName):
+                return {"TagList": [{"Key": "env", "Value": "prod"},
+                                    {"Key": "owner",
+                                     "Value": "backend"}]}
+
+        class FakeELBv2:
+            def describe_load_balancers(self):
+                return {"LoadBalancers": [{
+                    "LoadBalancerArn": "arn:aws:elb:lb/web",
+                    "LoadBalancerName": "web-lb"}]}
+            def describe_target_groups(self, LoadBalancerArn):
+                return {"TargetGroups": [
+                    {"TargetGroupArn": "arn:aws:elb:tg/web"}]}
+            def describe_target_health(self, TargetGroupArn):
+                return {"TargetHealthDescriptions": [
+                    {"TargetHealth": {"State": "unhealthy"}},
+                    {"TargetHealth": {"State": "draining"}}]}
+            def describe_tags(self, ResourceArns):
+                return {"TagDescriptions": [{"Tags": [
+                    {"Key": "env", "Value": "prod"},
+                    {"Key": "owner", "Value": "backend"}]}]}
+
+        class FakeACM:
+            def list_certificates(self, CertificateStatuses):
+                assert "EXPIRED" in CertificateStatuses
+                return {"CertificateSummaryList": [{
+                    "CertificateArn": "arn:aws:acm:cert/1",
+                    "DomainName": "old.example"}]}
+            def describe_certificate(self, CertificateArn):
+                return {"Certificate": {
+                    "CertificateArn": CertificateArn,
+                    "DomainName": "old.example",
+                    "NotAfter": datetime(2020, 1, 1,
+                                         tzinfo=timezone.utc)}}
+
+        inventory = collect_inventory(
+            clients={"ec2": FakeEC2(), "rds": FakeRDS(),
+                     "elbv2": FakeELBv2(), "acm": FakeACM()},
+            now=datetime(2026, 12, 31, tzinfo=timezone.utc))
+        # s3/iam have no client here and are noted; the new sections
+        # themselves collected cleanly.
+        self.assertEqual(
+            sorted(n.split(":")[0] for n in inventory["notes"]),
+            ["iam", "s3"])
+        types = {r["type"] for r in inventory["resources"]}
+        self.assertTrue({"snapshot", "database", "load_balancer",
+                         "tls_certificate"} <= types)
+        ids = rule_ids(scan_inventory(inventory))
+        for expected in ("SEC011", "COST005", "SEC006", "COST007",
+                         "SEC010"):
+            self.assertIn(expected, ids)
+
+    def test_collector_new_services_degrade_without_guessing(self):
+        from guardian.providers.aws import collect_inventory
+
+        class Denied:
+            def __getattr__(self, name):
+                def call(**kwargs):
+                    raise Exception("AccessDenied: not authorized")
+                return call
+
+        class FakeELBv2:
+            def describe_load_balancers(self):
+                return {"LoadBalancers": [{
+                    "LoadBalancerArn": "arn:aws:elb:lb/web",
+                    "LoadBalancerName": "web-lb"}]}
+            def describe_target_groups(self, LoadBalancerArn):
+                raise Exception("AccessDenied: target groups")
+            def describe_tags(self, ResourceArns):
+                return {"TagDescriptions": [{"Tags": [
+                    {"Key": "env", "Value": "prod"},
+                    {"Key": "owner", "Value": "backend"}]}]}
+
+        class FakeACM:
+            def list_certificates(self, CertificateStatuses):
+                return {"CertificateSummaryList": [{
+                    "CertificateArn": "arn:aws:acm:cert/1",
+                    "DomainName": "unknown.example"}]}
+            def describe_certificate(self, CertificateArn):
+                raise Exception("AccessDenied: describe")
+
+        inventory = collect_inventory(
+            clients={"rds": Denied(), "elbv2": FakeELBv2(),
+                     "acm": FakeACM()})
+        notes = " ".join(inventory["notes"])
+        self.assertIn("rds: skipped", notes)
+        self.assertIn("elbv2 target health", notes)
+        self.assertIn("acm certificate", notes)
+        # Unknown health/expiry must not become COST007/SEC010.
+        ids = rule_ids(scan_inventory(inventory))
+        self.assertNotIn("COST007", ids)
+        self.assertNotIn("SEC010", ids)
+        lb = next(r for r in inventory["resources"]
+                  if r["type"] == "load_balancer")
+        self.assertNotIn("healthy_targets", lb)
+
+    def test_terraform_snapshot_encryption_maps_to_sec005(self):
+        from guardian.terraform import map_resource
+        snap = map_resource("aws_ebs_snapshot", "aws_ebs_snapshot.old",
+                            "old", {"encrypted": False,
+                                    "tags": {"env": "prod",
+                                             "owner": "backend"}})
+        self.assertFalse(snap["encrypted"])
+        self.assertIn("SEC005", rule_ids(scan([snap])))
+        unknown = map_resource("aws_ebs_snapshot",
+                               "aws_ebs_snapshot.x", "x", {})
+        self.assertNotIn("encrypted", unknown)
 
 
 if __name__ == "__main__":
