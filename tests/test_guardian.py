@@ -30,6 +30,9 @@ from guardian.rules import (bucket_without_versioning, database_without_backups,
                             database_without_deletion_protection,
                             instance_allows_imdsv1,
                             instance_with_public_ip, root_account_risks,
+                            bucket_without_lifecycle_policy,
+                            database_with_short_backup_retention,
+                            instance_without_termination_protection,
                             unused_iam_user,
                             unattached_volume, untagged_resource)
 from guardian.scanner import scan_inventory
@@ -888,6 +891,8 @@ class AwsMapperTests(unittest.TestCase):
             def get_bucket_ownership_controls(self, Bucket):
                 return {"OwnershipControls": {"Rules": [
                     {"ObjectOwnership": "ObjectWriter"}]}}
+            def get_bucket_lifecycle_configuration(self, Bucket):
+                return {"Rules": [{"ID": "expire", "Status": "Enabled"}]}
 
         class FakeEC2:
             def describe_security_groups(self):
@@ -899,6 +904,8 @@ class AwsMapperTests(unittest.TestCase):
                      "PublicIpAddress": "203.0.113.10",
                      "MetadataOptions": {"HttpEndpoint": "enabled",
                                          "HttpTokens": "optional"}}]}]}
+            def describe_instance_attribute(self, InstanceId, Attribute):
+                return {"DisableApiTermination": {"Value": True}}
             def describe_volumes(self):
                 return {"Volumes": []}
             def describe_addresses(self):
@@ -1539,7 +1546,7 @@ class ExposureGuardrailRuleTests(unittest.TestCase):
         result = scan_inventory(sample)
         for expected in ("SEC022", "SEC023", "SEC024"):
             self.assertIn(expected, rule_ids(result))
-        self.assertEqual(len(result.findings), 33)
+        self.assertEqual(len(result.findings), 36)
         self.assertEqual(result.security_score, 7)
         demo = scan_inventory(demo_inventory())
         self.assertEqual(len(demo.findings), 22)
@@ -1777,7 +1784,155 @@ class AwsProviderCompletionTests(unittest.TestCase):
         self.assertNotIn("encrypted", unknown)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
+class RetentionProtectionLifecycleRuleTests(unittest.TestCase):
+    """SEC025/SEC026/COST008 (v0.13.0): short backup retention,
+    termination protection off, bucket without lifecycle policy."""
+
+    def test_short_backup_retention_fires_below_seven_days(self):
+        for days in (1, 3, 6):
+            f = database_with_short_backup_retention(
+                {"id": "db1", "type": "database",
+                 "backup_retention_days": days})
+            self.assertEqual((f.rule_id, f.severity),
+                             ("SEC025", Severity.MEDIUM))
+
+    def test_backup_retention_boundaries_stay_silent(self):
+        # 0 is SEC013's job, 7+ is healthy, unknown/bool never fires.
+        for days in (0, 7, 35, None, True):
+            resource = {"id": "db1", "type": "database"}
+            if days is not None:
+                resource["backup_retention_days"] = days
+            self.assertIsNone(
+                database_with_short_backup_retention(resource))
+        self.assertIsNone(database_with_short_backup_retention(
+            {"id": "b1", "type": "storage_bucket",
+             "backup_retention_days": 3}))
+
+    def test_termination_protection_off_fires(self):
+        f = instance_without_termination_protection(
+            {"id": "i1", "type": "compute_instance",
+             "termination_protection_enabled": False})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("SEC026", Severity.MEDIUM))
+        for value in (True, None):
+            resource = {"id": "i1", "type": "compute_instance"}
+            if value is not None:
+                resource["termination_protection_enabled"] = value
+            self.assertIsNone(
+                instance_without_termination_protection(resource))
+
+    def test_bucket_without_lifecycle_policy_fires_no_saving_claimed(self):
+        f = bucket_without_lifecycle_policy(
+            {"id": "b1", "type": "storage_bucket",
+             "lifecycle_policy_enabled": False, "monthly_cost": 50.0})
+        self.assertEqual((f.rule_id, f.severity),
+                         ("COST008", Severity.LOW))
+        self.assertEqual(f.estimated_monthly_saving, 0.0)
+        for value in (True, None):
+            resource = {"id": "b1", "type": "storage_bucket"}
+            if value is not None:
+                resource["lifecycle_policy_enabled"] = value
+            self.assertIsNone(bucket_without_lifecycle_policy(resource))
+
+    def test_aws_collector_emits_lifecycle_and_termination(self):
+        from guardian.providers.aws import collect_inventory
+
+        class NoSuchLifecycleConfiguration(Exception):
+            pass
+
+        class FakeS3:
+            def list_buckets(self):
+                return {"Buckets": [{"Name": "logs"}]}
+            def get_bucket_policy_status(self, Bucket):
+                return {"PolicyStatus": {"IsPublic": False}}
+            def get_bucket_encryption(self, Bucket):
+                return {}
+            def get_bucket_versioning(self, Bucket):
+                return {"Status": "Enabled"}
+            def get_bucket_logging(self, Bucket):
+                return {"LoggingEnabled": {"TargetBucket": "x"}}
+            def get_public_access_block(self, Bucket):
+                return {"PublicAccessBlockConfiguration": {
+                    "BlockPublicAcls": True, "IgnorePublicAcls": True,
+                    "BlockPublicPolicy": True,
+                    "RestrictPublicBuckets": True}}
+            def get_bucket_ownership_controls(self, Bucket):
+                return {"OwnershipControls": {"Rules": [
+                    {"ObjectOwnership": "BucketOwnerEnforced"}]}}
+            def get_bucket_lifecycle_configuration(self, Bucket):
+                raise NoSuchLifecycleConfiguration("none")
+
+        class FakeEC2:
+            def describe_security_groups(self):
+                return {"SecurityGroups": []}
+            def describe_instances(self):
+                return {"Reservations": [{"Instances": [{
+                    "InstanceId": "i-1", "InstanceType": "t3.micro",
+                    "State": {"Name": "running"},
+                    "Tags": [{"Key": "env", "Value": "prod"},
+                             {"Key": "owner", "Value": "backend"}]}]}]}
+            def describe_instance_attribute(self, InstanceId, Attribute):
+                self.assert_attribute = Attribute
+                return {"DisableApiTermination": {"Value": False}}
+            def describe_volumes(self):
+                return {"Volumes": []}
+            def describe_addresses(self):
+                return {"Addresses": []}
+            def describe_snapshots(self, OwnerIds):
+                return {"Snapshots": []}
+            def describe_images(self, Owners):
+                return {"Images": []}
+
+        inventory = collect_inventory(
+            clients={"s3": FakeS3(), "ec2": FakeEC2()})
+        ids = rule_ids(scan_inventory(inventory))
+        self.assertIn("COST008", ids)
+        self.assertIn("SEC026", ids)
+
+    def test_gcp_mappers_emit_lifecycle_and_deletion_protection(self):
+        from guardian.providers.gcp import (bucket_to_resource,
+                                            instance_to_resource)
+        bucket = bucket_to_resource(
+            {"name": "logs", "labels": {"env": "prod", "owner": "x"},
+             "lifecycle_rules": []})
+        self.assertFalse(bucket["lifecycle_policy_enabled"])
+        self.assertIn("COST008", rule_ids(scan([bucket])))
+        unknown = bucket_to_resource({"name": "logs"})
+        self.assertNotIn("lifecycle_policy_enabled", unknown)
+        inst = instance_to_resource(
+            {"id": "1", "name": "vm", "status": "RUNNING",
+             "deletionProtection": False,
+             "labels": {"env": "prod", "owner": "x"}})
+        self.assertIn("SEC026", rule_ids(scan([inst])))
+        unknown_inst = instance_to_resource(
+            {"id": "2", "name": "vm2", "status": "RUNNING"})
+        self.assertNotIn("termination_protection_enabled", unknown_inst)
+
+    def test_terraform_termination_and_lifecycle_mapping(self):
+        from guardian.terraform import map_resource
+        inst = map_resource("aws_instance", "aws_instance.web", "web",
+                            {"disable_api_termination": False,
+                             "tags": {"env": "prod", "owner": "x"}})
+        self.assertIn("SEC026", rule_ids(scan([inst])))
+        bucket = map_resource(
+            "aws_s3_bucket", "aws_s3_bucket.logs", "logs",
+            {"lifecycle_rule": [{"id": "expire", "enabled": True}],
+             "tags": {"env": "prod", "owner": "x"}})
+        self.assertTrue(bucket["lifecycle_policy_enabled"])
+        # Absent inline rules stay unknown (companion resource may
+        # carry the policy), never a guessed COST008.
+        bare = map_resource("aws_s3_bucket", "aws_s3_bucket.b", "b", {})
+        self.assertNotIn("lifecycle_policy_enabled", bare)
+
+    def test_sample_inventory_fires_new_checks(self):
+        with open("examples/sample_inventory.json",
+                  encoding="utf-8") as fh:
+            inventory = json.load(fh)
+        ids = rule_ids(scan_inventory(inventory))
+        for expected in ("SEC025", "SEC026", "COST008"):
+            self.assertIn(expected, ids)
+
+
+if __name__ == "__main__":
     unittest.main()

@@ -101,6 +101,11 @@ def bucket_to_resource(bucket: dict) -> dict:
     if bucket.get("uniform_bucket_level_access_enabled") is not None:
         resource["acl_access_disabled"] = bool(
             bucket["uniform_bucket_level_access_enabled"])
+    # Lifecycle policy (COST008): judged only when the rules were
+    # actually reported; an absent field stays unknown.
+    if isinstance(bucket.get("lifecycle_rules"), list):
+        resource["lifecycle_policy_enabled"] = bool(
+            bucket["lifecycle_rules"])
     return resource
 
 
@@ -129,6 +134,11 @@ def instance_to_resource(instance: dict, avg_cpu_percent_14d=None) -> dict:
                 isinstance(cfg, dict) and cfg.get("natIP")
                 for cfg in iface.get("accessConfigs") or [])
             for iface in interfaces)
+    # Deletion protection (SEC026): GCE deletionProtection, reported
+    # as a bool; absent stays unknown.
+    if isinstance(instance.get("deletionProtection"), bool):
+        resource["termination_protection_enabled"] = \
+            instance["deletionProtection"]
     return resource
 
 
@@ -498,6 +508,8 @@ class _StorageAdapter:
                 "uniform_bucket_level_access_enabled": getattr(
                     iam_config, "uniform_bucket_level_access_enabled",
                     None),
+                "lifecycle_rules": list(
+                    getattr(bucket, "lifecycle_rules", None) or []),
             })
         return buckets
 
@@ -532,6 +544,8 @@ class _ComputeAdapter:
                     "id": inst.id, "name": inst.name,
                     "status": inst.status, "zone": inst.zone,
                     "networkInterfaces": interfaces,
+                    "deletionProtection": bool(
+                        getattr(inst, "deletion_protection", False)),
                     "labels": dict(inst.labels or {})})
         return instances
 

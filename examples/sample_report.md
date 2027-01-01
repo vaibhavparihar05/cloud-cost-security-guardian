@@ -1,10 +1,10 @@
 # Cloud Cost & Security Guardian — scan report
 
 - **Account:** sample-inventory (synthetic example)
-- **Scanned:** 2026-12-30T12:29:48+00:00
-- **Resources scanned:** 17
+- **Scanned:** 2027-01-01T12:29:53+00:00
+- **Resources scanned:** 18
 - **Security score:** 7/100
-- **Findings:** 33 (critical 7, high 9, medium 10, low 7)
+- **Findings:** 36 (critical 7, high 9, medium 12, low 8)
 - **Estimated saving:** 181.00/month (2172.00/year) — estimate based on the inventory's monthly_cost fields, not a billing guarantee.
 
 | Severity | Rule | Finding | Resource | Est. saving/mo |
@@ -35,10 +35,13 @@
 | medium | SEC019 | Compute instance has a public IP address | `i-web-1` | — |
 | medium | SEC020 | Database deletion protection is disabled | `db-main` | — |
 | medium | SEC024 | Bucket still allows legacy ACL-based access | `bucket-customer-uploads` | — |
+| medium | SEC025 | Database backup retention is under 7 days | `db-reporting-replica` | — |
+| medium | SEC026 | Instance termination protection is disabled | `i-web-1` | — |
 | low | COST002 | Oversized compute instance | `i-api-oversized` | 60.00 |
 | low | COST006 | Instance stopped for over 30 days | `i-stopped-legacy` | 11.00 |
 | low | COST005 | Snapshot older than 90 days | `snap-ancient` | 4.80 |
 | low | COST004 | Unused reserved public IP | `eip-unused` | 3.60 |
+| low | COST008 | Storage bucket has no lifecycle policy | `bucket-customer-uploads` | — |
 | low | GOV001 | Resource missing cost/governance tags | `i-old-test-box` | — |
 | low | GOV001 | Resource missing cost/governance tags | `vol-orphan-1` | — |
 | low | SEC021 | Storage bucket access logging is disabled | `bucket-customer-uploads` | — |
@@ -147,7 +150,7 @@
 
 ### [MEDIUM] SEC010 — TLS certificate expires within 30 days
 - **Resource:** `cert-main-site` (tls_certificate)
-- **Why it matters:** Certificate expires in 7 day(s) (2027-01-06).
+- **Why it matters:** Certificate expires in 5 day(s) (2027-01-06).
 - **Fix:** Renew now and automate renewal so expiry is not manual.
 
 ### [MEDIUM] SEC012 — IAM user inactive for over 90 days
@@ -175,6 +178,16 @@
 - **Why it matters:** Access can be granted through ACLs as well as IAM/policy, so auditing the policy alone does not show who can actually read the objects.
 - **Fix:** Disable ACLs (S3 Object Ownership: BucketOwnerEnforced; GCS: uniform bucket-level access) and manage access only through IAM/bucket policy.
 
+### [MEDIUM] SEC025 — Database backup retention is under 7 days
+- **Resource:** `db-reporting-replica` (database)
+- **Why it matters:** Automated backups are kept for 3 day(s); a problem noticed late (long weekend, slow corruption) may have no clean backup left to restore.
+- **Fix:** Raise automated backup retention to at least 7 days (more for production) and test a restore.
+
+### [MEDIUM] SEC026 — Instance termination protection is disabled
+- **Resource:** `i-web-1` (compute_instance)
+- **Why it matters:** The instance can be terminated/deleted by a single API call or console click, with no confirmation step standing in the way of a mistake.
+- **Fix:** Enable termination/deletion protection on instances that matter, so removal is a deliberate two-step change.
+
 ### [LOW] COST002 — Oversized compute instance
 - **Resource:** `i-api-oversized` (compute_instance)
 - **Why it matters:** Average CPU 9.0% and memory 22.0% over 14 days suggest the instance is larger than the workload needs.
@@ -194,6 +207,11 @@
 - **Resource:** `eip-unused` (elastic_ip)
 - **Why it matters:** Reserved public IP is not associated with any resource; providers bill idle reserved IPs.
 - **Fix:** Release the IP if nothing depends on it.
+
+### [LOW] COST008 — Storage bucket has no lifecycle policy
+- **Resource:** `bucket-customer-uploads` (storage_bucket)
+- **Why it matters:** Nothing expires or transitions old objects to cheaper storage, so stale data and old versions keep billing at full price indefinitely.
+- **Fix:** Add a lifecycle rule: expire old versions/logs after a set age and move cold data to an archive class.
 
 ### [LOW] GOV001 — Resource missing cost/governance tags
 - **Resource:** `i-old-test-box` (compute_instance)

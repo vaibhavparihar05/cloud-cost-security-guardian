@@ -26,7 +26,7 @@ finding at/above that severity exists (use this as a CI gate).
 ## Verify it
 
 ```bash
-python3 -m unittest discover -s tests -v   # expect: Ran 109 tests ... OK
+python3 -m unittest discover -s tests -v   # expect: Ran 117 tests ... OK
 python3 -m guardian scan --demo --fail-on critical; echo $?   # expect 1
 ```
 
@@ -52,9 +52,9 @@ Supported `type` values and the fields rules read:
 
 | type | fields |
 |---|---|
-| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled`, `access_logging_enabled`, `public_access_guardrail_enabled`, `acl_access_disabled` |
+| `storage_bucket` | `public_access`, `encrypted`, `versioning_enabled`, `access_logging_enabled`, `public_access_guardrail_enabled`, `acl_access_disabled`, `lifecycle_policy_enabled` |
 | `security_group` | `ingress_rules: [{port, cidr}]` |
-| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost`, `has_public_ip` / `public_ip_address`, `imdsv2_required` |
+| `compute_instance` | `state`, `avg_cpu_percent_14d`, `avg_memory_percent_14d`, `stopped_days`, `monthly_cost`, `has_public_ip` / `public_ip_address`, `imdsv2_required`, `termination_protection_enabled` |
 | `block_volume` | `attached_to`, `encrypted`, `monthly_cost` |
 | `database` | `publicly_accessible`, `encrypted`, `backup_retention_days`, `deletion_protection_enabled`, `monthly_cost` |
 | `iam_user` | `console_access`, `mfa_enabled`, `attached_policies`, `access_key_age_days`, `last_activity_days_ago` |
@@ -148,8 +148,11 @@ versioning, encryption and access-logging configuration),
 (ingress only; a wide range such as protocol `-1` expands to the
 sensitive ports inside it), `aws_instance`
 (`associate_public_ip_address` / `public_ip` → SEC019,
-`metadata_options.http_tokens` → SEC022; an inline canned `acl` on
-`aws_s3_bucket` → SEC024),
+`metadata_options.http_tokens` → SEC022,
+`disable_api_termination` → SEC026; an inline canned `acl` on
+`aws_s3_bucket` → SEC024, inline `lifecycle_rule` → COST008 stays
+silent — absent rules stay unknown since a companion
+`aws_s3_bucket_lifecycle_configuration` is not merged),
 `aws_db_instance` (`publicly_accessible`, `storage_encrypted`,
 `backup_retention_period`, `deletion_protection` → SEC020),
 `aws_ebs_volume`, `aws_ebs_snapshot` (`encrypted` → SEC005),
@@ -200,11 +203,14 @@ Collected: S3 buckets (public policy status, default encryption,
 versioning, access logging via `get_bucket_logging` → SEC021, Block
 Public Access via `get_public_access_block` → SEC023 — no
 configuration at all counts as known-off, Object Ownership via
-`get_bucket_ownership_controls` → SEC024), EC2
+`get_bucket_ownership_controls` → SEC024, lifecycle configuration
+via `get_bucket_lifecycle_configuration` → COST008 — no
+configuration counts as known-off), EC2
 security groups (IPv4+IPv6; wide port ranges expand to the sensitive
-ports inside them), instances (incl. `has_public_ip` → SEC019 and
-`MetadataOptions.HttpTokens` → SEC022; a disabled metadata endpoint
-stays silent),
+ports inside them), instances (incl. `has_public_ip` → SEC019,
+`MetadataOptions.HttpTokens` → SEC022 — a disabled metadata endpoint
+stays silent — and termination protection via
+`describe_instance_attribute` → SEC026),
 volumes, Elastic IPs,
 owned AMIs (`machine_image`, so SEC015/SEC005 can fire), owned EBS
 snapshots (age from `StartTime`, encryption, public access via
@@ -215,7 +221,7 @@ root account (`root_account`: MFA/access keys from
 `get_account_summary`, last-used from the credential report, so
 SEC016–SEC018 can fire), RDS databases (`database`: public access,
 storage encryption, backup retention, deletion protection and tags,
-so SEC006/SEC005/SEC013/SEC020 can fire), ELBv2 load balancers
+so SEC006/SEC005/SEC013/SEC020/SEC025 can fire), ELBv2 load balancers
 (`load_balancer`: healthy targets counted across target groups via
 `describe_target_health`, so COST007 can fire — no target groups is a
 known 0, a failed health call stays unknown) and ACM certificates
@@ -253,7 +259,8 @@ list/get calls are used; nothing is created or modified.
 Collected: Cloud Storage buckets (public-access via IAM bindings,
 versioning, public access prevention → SEC023 only when `enforced`
 since `inherited` may be enforced above the bucket, uniform
-bucket-level access → SEC024), Compute instances, VPC firewall rules (mapped to security
+bucket-level access → SEC024, lifecycle rules → COST008), Compute
+instances (deletion protection → SEC026), VPC firewall rules (mapped to security
 groups; port ranges expand to the sensitive ports inside them, disabled
 rules ignored), persistent disks, reserved addresses, snapshots
 (age + public-access via IAM, so COST005/SEC011 can fire), images
@@ -311,7 +318,7 @@ findings). No credentials are sent. Alerting failures never fail the scan.
 ```
 guardian/
   models.py        Finding, ScanResult, severity/category, scoring
-  rules.py         32 checks in 26 rule functions (pure)
+  rules.py         35 checks in 29 rule functions (pure)
   diff.py          compare two saved JSON reports (new/resolved/unchanged)
   history.py       saved scan history + score/findings/saving trend
   scanner.py       runs rules over an inventory
@@ -324,7 +331,7 @@ guardian/
     mock.py        synthetic demo inventory
     aws.py         boto3 read-only collector (beta, mappers tested)
     gcp.py         google-cloud read-only collector (beta, mappers tested)
-tests/             109 unit tests (unittest; pytest-compatible)
+tests/             117 unit tests (unittest; pytest-compatible)
 examples/          sample inventory, synthetic Terraform plan, sample report
 docs/screenshots/  demo summary image + generated dashboard HTML
 ```

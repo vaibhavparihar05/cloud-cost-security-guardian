@@ -122,6 +122,13 @@ def _map_s3_bucket(address, name, v):
         # configured inline (companion aws_s3_bucket_logging resources
         # are not merged — documented limit).
         r["access_logging_enabled"] = bool(logging_block)
+    lifecycle = v.get("lifecycle_rule")
+    if isinstance(lifecycle, list) and lifecycle:
+        # Inline rules prove a lifecycle policy exists (COST008
+        # stays silent). Absent/empty stays unknown: the policy may
+        # live in an aws_s3_bucket_lifecycle_configuration companion
+        # resource this mapper does not merge.
+        r["lifecycle_policy_enabled"] = True
     encryption = v.get("server_side_encryption_configuration")
     if encryption:  # present and non-empty: encryption is configured
         r["encrypted"] = True
@@ -213,6 +220,9 @@ def _map_instance(address, name, v):
         tokens = metadata[0].get("http_tokens")
         if tokens in ("required", "optional"):
             r["imdsv2_required"] = tokens == "required"
+    if isinstance(v.get("disable_api_termination"), bool):
+        r["termination_protection_enabled"] = \
+            v["disable_api_termination"]
     return r
 
 

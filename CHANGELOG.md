@@ -4,6 +4,38 @@ All notable changes to this project are documented here, updated with
 every commit/release. Format follows Keep a Changelog; versions follow
 Semantic Versioning.
 
+## [0.13.0] — 2027-01-01
+
+### Added
+- Three new checks (35 checks total, SEC001–SEC026 /
+  COST001–COST008 / GOV001): SEC025 database backup retention under
+  7 days (medium — 0 days stays SEC013; a problem noticed after a
+  long weekend may have no clean backup left), SEC026 instance
+  termination/deletion protection disabled (medium), COST008
+  storage bucket has no lifecycle policy (low; no saving claimed,
+  since the reclaimable amount depends on the objects, which the
+  inventory does not report). Each fires only on an explicitly
+  reported field; unknown stays silent.
+- Wiring so the new checks fire from real inputs: AWS buckets
+  report lifecycle configuration via
+  `get_bucket_lifecycle_configuration` (no configuration is a
+  known "off"), instances report termination protection via
+  `describe_instance_attribute` (disableApiTermination), and RDS
+  backup retention already collected now also feeds SEC025; GCP
+  buckets report lifecycle rules and instances report
+  `deletionProtection` (Cloud SQL retention is a count, not days,
+  so SEC025 stays silent there); Terraform reads
+  `disable_api_termination` and inline `lifecycle_rule` (absent
+  inline rules stay unknown — a companion lifecycle-configuration
+  resource is not merged). AWS/GCP providers remain beta and
+  unverified against real accounts/projects.
+- Sample inventory extended so all three new checks fire there
+  (18 synthetic resources, 36 findings, score 7/100, ~181/month
+  estimated waste) and `examples/sample_report.md` regenerated.
+  The `--demo` inventory is unchanged (15 resources, 22 findings,
+  score 11/100). 8 new tests (117 total); a duplicate unreachable
+  `unittest.main()` at the end of the test file was removed.
+
 ## [0.12.0] — 2026-12-31
 
 ### Added

@@ -1,6 +1,6 @@
 # Cloud Cost & Security Guardian
 
-**Status: v0.12.0 — working scanner with synthetic demo data; real-cloud providers are beta (see below).**
+**Status: v0.13.0 — working scanner with synthetic demo data; real-cloud providers are beta (see below).**
 
 A Python tool that scans a cloud inventory and reports two things engineers
 usually find out about too late:
@@ -40,14 +40,15 @@ scores 100 with no findings (covered by tests).
 interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 --format html -o report.html`.*
 
-## What works today (v0.12.0)
+## What works today (v0.13.0)
 
-- **32 checks** across security (SEC001–SEC024), cost (COST001–COST007)
-  and governance (GOV001), in 26 small pure rule functions, unit-tested
+- **35 checks** across security (SEC001–SEC026), cost (COST001–COST008)
+  and governance (GOV001), in 29 small pure rule functions, unit-tested
   offline. Each fires only on an explicitly reported field; unknown
-  stays silent. New in v0.12.0: the AWS provider now also collects RDS
-  databases, ELBv2 load balancers, EBS snapshots and ACM certificates
-  (below), and SEC005 (unencrypted at rest) now covers snapshots too.
+  stays silent. New in v0.13.0: SEC025 database backup retention under
+  7 days, SEC026 instance termination/deletion protection disabled,
+  COST008 bucket without a lifecycle policy (no saving claimed — the
+  reclaimable amount depends on the objects).
 - **CLI** with text / JSON / Markdown / HTML reports, `--min-severity`
   filtering, and `--fail-on critical` as a CI gate (exit code 1).
 - **Local dashboard** (standard library only, no dependencies) serving the
@@ -80,8 +81,8 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   Mapped AWS types: S3 buckets (public ACL/policy, versioning, encryption
   and access-logging config), security groups and standalone ingress
   rules (port ranges expanded to the sensitive ports inside them), EC2
-  instances (incl. public-IP association and `metadata_options`
-  IMDSv2 requirement), RDS instances (public,
+  instances (incl. public-IP association, `metadata_options`
+  IMDSv2 requirement and `disable_api_termination`), RDS instances (public,
   unencrypted, no backups, deletion protection), EBS volumes/snapshots,
   Elastic IPs, IAM users, load balancers, AMIs and ACM certificates.
   Honest limits: this is **not** an HCL parser (`.tf` files are not read),
@@ -91,7 +92,7 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   data, so cost rules needing those fields stay silent. Synthetic
   example: `examples/sample_terraform_plan.json` (6 mapped resources,
   12 findings, score 20/100).
-- **109 unit tests**, zero-dependency core (Python 3.10+ standard library),
+- **117 unit tests**, zero-dependency core (Python 3.10+ standard library),
   GitHub Actions CI on every push/PR, Dockerfile included.
 - **AWS provider (beta)**: read-only boto3 collector for S3 (public
   policy, encryption, versioning), EC2 security groups (IPv4+IPv6, port
@@ -112,8 +113,13 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   (SEC022, from `MetadataOptions`); buckets report access logging
   (SEC021, via `get_bucket_logging`), Block Public Access (SEC023,
   via `get_public_access_block`; no configuration at all is a known
-  "off", not a guess) and Object Ownership (SEC024,
-  `BucketOwnerEnforced` disables ACLs). Each service is
+  "off", not a guess), Object Ownership (SEC024,
+  `BucketOwnerEnforced` disables ACLs) and lifecycle configuration
+  (COST008, via `get_bucket_lifecycle_configuration`; no
+  configuration is a known "off"). Instances also report termination
+  protection (SEC026, via `describe_instance_attribute`
+  disableApiTermination), and RDS backup retention under 7 days
+  fires SEC025. Each service is
   collected independently: a permission failure skips
   that section with a printed note instead of crashing the scan, and
   unknown fields are omitted, never guessed. The mapping layer and
@@ -130,11 +136,13 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
   authorized networks → SEC006, backups disabled → SEC013) and **service
   accounts** (user-managed key age → SEC009, `roles/owner`/`roles/editor`
   → SEC008). Instances report `has_public_ip` from their network
-  interfaces (SEC019) and Cloud SQL reports deletion protection
-  (SEC020). Buckets report public access prevention (SEC023 only when
-  `enforced` — `inherited` may be enforced by an org policy above the
-  bucket, so it stays unknown) and uniform bucket-level access
-  (SEC024). Running instances get 14-day average CPU from Cloud
+  interfaces (SEC019), deletion protection (SEC026) and Cloud SQL
+  reports deletion protection (SEC020). Buckets report public access
+  prevention (SEC023 only when `enforced` — `inherited` may be
+  enforced by an org policy above the bucket, so it stays unknown),
+  uniform bucket-level access (SEC024) and lifecycle rules
+  (COST008). Cloud SQL backup retention is a count, not days, so
+  SEC025 stays silent there rather than guessing. Running instances get 14-day average CPU from Cloud
   Monitoring, so the idle rule (COST001) works on live data. Each service
   is collected independently: a permission failure or disabled API skips
   that section with a printed note instead of crashing the scan, and
@@ -183,6 +191,9 @@ interactive dashboard is the HTML report: `python3 -m guardian scan --demo
 | SEC022 | high | Instance allows IMDSv1 (IMDSv2 not required) |
 | SEC023 | high | Bucket public-access guardrail not enforced |
 | SEC024 | medium | Bucket still allows legacy ACL-based access |
+| SEC025 | medium | Database backup retention under 7 days |
+| SEC026 | medium | Instance termination/deletion protection disabled |
+| COST008 | low | Storage bucket has no lifecycle policy |
 
 Savings are **estimates** derived from each resource's `monthly_cost`
 field in the inventory (oversized = roughly half, assuming one size down).
@@ -196,7 +207,7 @@ flowchart LR
     B[Inventory JSON file<br/>any provider] --> D
     C[AWS / GCP providers<br/>read-only, beta] --> D
     T[Terraform plan / state JSON<br/>mapped AWS types] --> D
-    D --> E[32 checks<br/>security · cost · governance]
+    D --> E[35 checks<br/>security · cost · governance]
     E --> F[ScanResult<br/>score · findings · savings]
     F --> G[Reports<br/>text · JSON · Markdown · HTML]
     F --> H[Local dashboard<br/>/ · /api/findings · /api/history]
@@ -263,7 +274,7 @@ how to add a rule, and how to verify everything. Change history is in
 ## Tests
 
 ```bash
-python3 -m unittest discover -s tests -v   # 109 tests, no dependencies
+python3 -m unittest discover -s tests -v   # 117 tests, no dependencies
 # or: pip install pytest && pytest -q
 ```
 
@@ -293,6 +304,8 @@ python3 -m unittest discover -s tests -v   # 109 tests, no dependencies
       legacy ACL access, wired into AWS/GCP/Terraform mappers (v0.11.0)
 - [x] AWS provider completion — RDS databases, ELBv2 load balancers,
       EBS snapshots, ACM certificates; SEC005 covers snapshots (v0.12.0)
+- [x] More rules: short DB backup retention, termination protection,
+      bucket lifecycle policy, wired into AWS/GCP/Terraform (v0.13.0)
 - [ ] Verify the GCP provider against a real (sandbox) project
       (needs Vaibhav's approval before any project/billing exposure)
 

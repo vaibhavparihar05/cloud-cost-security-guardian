@@ -45,7 +45,8 @@ def bucket_to_resource(name, public=None, encrypted=None,
                        versioning_enabled=None,
                        access_logging_enabled=None,
                        public_access_guardrail_enabled=None,
-                       acl_access_disabled=None) -> dict:
+                       acl_access_disabled=None,
+                       lifecycle_policy_enabled=None) -> dict:
     resource = {"id": name, "type": "storage_bucket", "name": name,
                 "tags": {}}
     if public is not None:
@@ -61,6 +62,9 @@ def bucket_to_resource(name, public=None, encrypted=None,
             public_access_guardrail_enabled)
     if acl_access_disabled is not None:
         resource["acl_access_disabled"] = bool(acl_access_disabled)
+    if lifecycle_policy_enabled is not None:
+        resource["lifecycle_policy_enabled"] = bool(
+            lifecycle_policy_enabled)
     return resource
 
 
@@ -104,7 +108,8 @@ def security_group_to_resource(sg: dict) -> dict:
 
 
 def instance_to_resource(inst: dict, region: str = "",
-                         avg_cpu_percent_14d=None) -> dict:
+                         avg_cpu_percent_14d=None,
+                         termination_protection_enabled=None) -> dict:
     resource = {
         "id": inst.get("InstanceId", "unknown"),
         "type": "compute_instance",
@@ -129,6 +134,12 @@ def instance_to_resource(inst: dict, region: str = "",
         tokens = metadata.get("HttpTokens")
         if tokens in ("required", "optional"):
             resource["imdsv2_required"] = tokens == "required"
+    # Termination protection (SEC026) is not in describe_instances
+    # output; it is passed in from the per-instance attribute call.
+    # Unknown stays omitted.
+    if termination_protection_enabled is not None:
+        resource["termination_protection_enabled"] = bool(
+            termination_protection_enabled)
     return resource
 
 
@@ -375,7 +386,7 @@ def _collect_s3(s3, resources, notes):
         if not name:
             continue
         public = encrypted = versioning = logging_enabled = None
-        guardrail = acl_disabled = None
+        guardrail = acl_disabled = lifecycle = None
         try:
             status = s3.get_bucket_policy_status(Bucket=name)
             public = bool((status.get("PolicyStatus") or {})
@@ -430,12 +441,24 @@ def _collect_s3(s3, resources, notes):
                 acl_disabled = False
             else:
                 _note(notes, f"s3 ownership controls {name}", exc)
+        try:
+            lifecycle = bool(s3.get_bucket_lifecycle_configuration(
+                Bucket=name).get("Rules"))
+        except Exception as exc:
+            # NoSuchLifecycleConfiguration is a known verdict (no
+            # lifecycle policy, COST008), not a permission failure.
+            if "NoSuchLifecycle" in type(exc).__name__ or \
+                    "NoSuchLifecycle" in str(exc):
+                lifecycle = False
+            else:
+                _note(notes, f"s3 lifecycle {name}", exc)
         resources.append(bucket_to_resource(
             name, public=public, encrypted=encrypted,
             versioning_enabled=versioning,
             access_logging_enabled=logging_enabled,
             public_access_guardrail_enabled=guardrail,
-            acl_access_disabled=acl_disabled))
+            acl_access_disabled=acl_disabled,
+            lifecycle_policy_enabled=lifecycle))
 
 
 def _collect_ec2(ec2, cloudwatch, region, resources, notes, now):
@@ -462,7 +485,22 @@ def _collect_ec2(ec2, cloudwatch, region, resources, notes, now):
                     if not cpu_note_done:
                         _note(notes, "cloudwatch CPU", exc)
                         cpu_note_done = True
-            resources.append(instance_to_resource(inst, region, avg_cpu))
+            termination_protection = None
+            if inst.get("InstanceId"):
+                try:
+                    attribute = ec2.describe_instance_attribute(
+                        InstanceId=inst["InstanceId"],
+                        Attribute="disableApiTermination")
+                    value = (attribute.get("DisableApiTermination")
+                             or {}).get("Value")
+                    if isinstance(value, bool):
+                        termination_protection = value
+                except Exception as exc:
+                    _note(notes, "ec2 termination protection "
+                          f"{inst['InstanceId']}", exc)
+            resources.append(instance_to_resource(
+                inst, region, avg_cpu,
+                termination_protection_enabled=termination_protection))
 
     for vol in ec2.describe_volumes().get("Volumes", []) or []:
         resources.append(volume_to_resource(vol, region))

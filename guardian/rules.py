@@ -532,6 +532,76 @@ def bucket_with_legacy_acl_access(r):
     return None
 
 
+
+def database_with_short_backup_retention(r):
+    """SEC025: database backups kept for under 7 days.
+
+    Field: backup_retention_days (number). SEC013 covers 0 (no
+    backups); 1-6 days means a corruption or bad deploy noticed after
+    a long weekend may already be unrecoverable. Unknown stays
+    silent (e.g. GCP Cloud SQL, whose retained-backup count is not a
+    number of days, so the collector reports no retention figure).
+    """
+    if r.get("type") != "database":
+        return None
+    retention = r.get("backup_retention_days")
+    if isinstance(retention, (int, float)) \
+            and not isinstance(retention, bool) \
+            and 0 < retention < 7:
+        return _f("SEC025", "Database backup retention is under 7 days",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  f"Automated backups are kept for {retention:g} day(s); "
+                  "a problem noticed late (long weekend, slow corruption) "
+                  "may have no clean backup left to restore.",
+                  "Raise automated backup retention to at least 7 days "
+                  "(more for production) and test a restore.")
+    return None
+
+
+def instance_without_termination_protection(r):
+    """SEC026: compute instance termination/deletion protection off.
+
+    Field: termination_protection_enabled (bool) — EC2
+    disableApiTermination, GCE deletionProtection. One mistaken API
+    call, script or console click can delete the instance. Unknown
+    stays silent.
+    """
+    if r.get("type") != "compute_instance":
+        return None
+    if r.get("termination_protection_enabled") is False:
+        return _f("SEC026", "Instance termination protection is disabled",
+                  Severity.MEDIUM, Category.SECURITY, r,
+                  "The instance can be terminated/deleted by a single "
+                  "API call or console click, with no confirmation step "
+                  "standing in the way of a mistake.",
+                  "Enable termination/deletion protection on instances "
+                  "that matter, so removal is a deliberate two-step "
+                  "change.")
+    return None
+
+
+def bucket_without_lifecycle_policy(r):
+    """COST008: storage bucket has no lifecycle policy.
+
+    Field: lifecycle_policy_enabled (bool). Without one, old objects
+    and (with versioning on) old versions bill at full storage price
+    forever. No saving is claimed: how much is reclaimable depends on
+    the objects, which the inventory does not report. Unknown stays
+    silent.
+    """
+    if r.get("type") != "storage_bucket":
+        return None
+    if r.get("lifecycle_policy_enabled") is False:
+        return _f("COST008", "Storage bucket has no lifecycle policy",
+                  Severity.LOW, Category.COST, r,
+                  "Nothing expires or transitions old objects to cheaper "
+                  "storage, so stale data and old versions keep billing "
+                  "at full price indefinitely.",
+                  "Add a lifecycle rule: expire old versions/logs after "
+                  "a set age and move cold data to an archive class.")
+    return None
+
+
 ALL_RULES = [
     public_storage_bucket,
     open_security_group,
@@ -559,4 +629,7 @@ ALL_RULES = [
     instance_allows_imdsv1,
     bucket_without_public_access_guardrail,
     bucket_with_legacy_acl_access,
+    database_with_short_backup_retention,
+    instance_without_termination_protection,
+    bucket_without_lifecycle_policy,
 ]
